@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# 環境・キャッシュ
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# 重み・エンジン・出力（リポジトリには入れない。重みは HF・insightface から自動で取得）
+*.safetensors
+*.onnx
+*.engine
+*.pt
+*.pth
+*.mp4
+*.jsonl

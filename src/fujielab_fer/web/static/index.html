@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fujielab-fer ライブデモ</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true"></span>
+    <h1>fujielab-fer</h1>
+    <span class="sub">表情認識ライブデモ</span>
+  </div>
+  <div class="stats">
+    <span id="conn" class="pill off">未接続</span>
+    <span class="stat"><b id="fps">–</b> fps</span>
+    <span class="stat">遅延 <b id="rtt">–</b> ms</span>
+    <span class="stat server" id="server">–</span>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="stage">
+    <div class="video-wrap" id="videoWrap">
+      <video id="video" playsinline muted></video>
+      <canvas id="overlay"></canvas>
+      <div class="placeholder" id="placeholder">
+        <p>カメラの映像から表情・valence/arousal・AU・視線・頭部姿勢を推定します。</p>
+        <button id="startBig" class="primary big">カメラを開始</button>
+        <p class="hint" id="secureHint" hidden>このページは安全な接続（HTTPS か localhost）ではないため、ブラウザがカメラを使わせません。
+          <code>ssh -L 8000:localhost:8000 サーバー</code> で転送して <code>http://localhost:8000</code> を開くか、
+          サーバーを <code>--ssl</code> 付きで起動してください。</p>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button id="startBtn" class="primary">開始</button>
+      <label>カメラ <select id="camSel"><option value="">既定</option></select></label>
+      <label title="サーバーへ送る画像の長辺（小さいほど速い）">送信 <select id="sendSize">
+        <option value="480">480</option><option value="640" selected>640</option><option value="960">960</option>
+        <option value="1280">1280</option></select></label>
+      <label title="何フレームに 1 回顔を検出するか（間は追跡）">検出 <select id="detInt">
+        <option value="1" selected>毎回</option><option value="2">1/2</option><option value="3">1/3</option>
+        <option value="5">1/5</option></select></label>
+      <label title="出力の平滑化（右ほど滑らか・遅れる）">平滑化 <input id="smooth" type="range" min="0" max="0.9"
+        step="0.1" value="0.5"></label>
+      <label class="chk"><input id="mirror" type="checkbox" checked>鏡像</label>
+      <label class="chk"><input id="showMesh" type="checkbox" checked>メッシュ</label>
+      <label class="chk"><input id="showGaze" type="checkbox" checked>視線</label>
+      <button id="recBtn" class="ghost" title="結果を JSONL で保存">● 記録</button>
+    </div>
+  </section>
+
+  <aside class="panel">
+    <div class="card now">
+      <div class="now-head">
+        <div>
+          <div class="label-ja" id="labelJa">–</div>
+          <div class="label-en" id="labelEn">顔が見つかるとここに出ます</div>
+        </div>
+        <div class="face-id" id="faceId"></div>
+      </div>
+      <div class="bars" id="emoBars"></div>
+    </div>
+
+    <div class="card two">
+      <div>
+        <h2>Valence・Arousal</h2>
+        <canvas id="vaCanvas" class="va"></canvas>
+        <div class="va-num"><span>V <b id="vNum">–</b></span><span>A <b id="aNum">–</b></span></div>
+      </div>
+      <div>
+        <h2>頭部姿勢・視線</h2>
+        <dl class="pose">
+          <dt>顔の向き 上下</dt><dd id="pPitch">–</dd>
+          <dt>顔の向き 左右</dt><dd id="pYaw">–</dd>
+          <dt>顔の傾き</dt><dd id="pRoll">–</dd>
+          <dt>視線 上下</dt><dd id="gPitch">–</dd>
+          <dt>視線 左右</dt><dd id="gYaw">–</dd>
+        </dl>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>表情の推移 <span class="muted">直近 20 秒</span></h2>
+      <canvas id="tlCanvas" class="timeline"></canvas>
+      <div class="legend" id="legend"></div>
+    </div>
+
+    <div class="card">
+      <h2>Action Unit <span class="muted">有無の確率（0.5 以上を強調）</span></h2>
+      <div class="aus" id="auList"></div>
+    </div>
+
+    <div class="card timings">
+      <h2>処理時間 <span class="muted">ms（サーバー側）</span></h2>
+      <div id="timings" class="tgrid"></div>
+    </div>
+  </aside>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
