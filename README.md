@@ -11,6 +11,8 @@
 - 478 点の顔メッシュ（dlib の 68 点も）・MediaPipe の 52 ブレンドシェイプ
 
 を出します。py-feat 本体と同じ数値を保ったまま、**速さを 1 顔 53〜75 ms → 数 ms** にしました（下の「速さ」）。
+さらに py-feat を教師にして軽い backbone に**蒸留したモデル**（精度は教師と同等、CPU で 4〜5 倍速い）を Hugging Face に置いています
+（下の「蒸留した軽いモデル」）。
 
 ## 使い方
 
@@ -41,6 +43,8 @@ faces = fer(frame_bgr, boxes=[[x1, y1, x2, y2]])   # 自前の顔の検出の枠
 - `box_smoothing=0.5, output_smoothing=0.5`: 枠と出力の指数移動平均（ライブでの揺れを抑える。デモの既定）。
 - `with_gaze=False, with_blendshapes=False`: 視線・ブレンドシェイプの頭を回さない（少し速い）。
 - `compile=False`: torch.compile を使わない（起動は速いが、推論は遅い）。
+- `weights="fujielab/fujielab-fer-atto-192"`: 蒸留した軽いモデルを使う（HF のリポジトリ名・ローカルの safetensors のどちらでも。
+  既定は py-feat v28）。デモ・Web UI・速さの計測も `--weights` で同じ。
 - 表情のモデルだけを使うときは `MultitaskEngine`（256×256 の uint8 の BGR のチップ → 全出力）。
 
 ### デモ
@@ -96,7 +100,8 @@ src/fujielab_fer/
 ├── web/            Web UI のデモ（server.py: FastAPI ＋ WebSocket、static/: index.html・app.js・style.css）
 └── bench.py        速さの計測
 tests/test_equivalence.py   py-feat 本体との一致（切り出し・推論器・CUDA Graph）
-tools/                      py-feat との比較・設定ごとの速さ・検出器の照合・追跡の係数の推定（fujielab-db のベンチマークのキャッシュを使う）
+tools/                      py-feat との比較・設定ごとの速さ・検出器の照合・追跡の係数の推定・生徒の候補の速さ（fujielab-db のベンチマークのキャッシュを使う）
+distill/                    蒸留（顔の切り出し・学習・評価・学習のキュー・ログの表。下の「蒸留した軽いモデル」）
 ```
 
 ## 速さ（何を変えたか）
@@ -153,7 +158,7 @@ tools/                      py-feat との比較・設定ごとの速さ・検�
 - 表情のモデルの TensorRT 化（ONNX に出す。roi_align も ONNX の RoiAlign に対応）。compile で GPU の時間は 2 ms まで減っているので、
   効果は主に B=1 の CPU 側の手間。
 - 検出と表情の推論を別の CUDA ストリーム・スレッドで重ねる（フレーム t の表情と t+1 の検出）。
-- 軽い backbone（ConvNeXt-V2 の atto・nano）への蒸留。py-feat の出力を教師にすれば、ラベル無しの顔の動画で学習できる。
+- （軽い backbone への蒸留は済み → 下の「蒸留した軽いモデル」）
 
 ## py-feat 本体との一致
 
@@ -169,6 +174,114 @@ torch.compile ＋ CUDA Graph）で推論し直し、ベンチマークが控え�
 AU の確率は最大で 0.09 ほど動く顔があるが、これは AU のグラフ（kNN）の辺が丸めで入れ替わるためで、py-feat の fp32 と bf16 の間でも同じ。
 自前の SCRFD はベンチマーク（insightface）の枠と一致（RAF-DB の 100 枚で差の中央値 0 画素、`tools/check_detector.py`）。
 
+## 蒸留した軽いモデル
+
+py-feat v28（ConvNeXt-V2 tiny）を教師にして、全出力（表情・VA・AU・視線・姿勢・メッシュ・ブレンドシェイプ）を、ラベルなしで軽い
+ConvNeXt-V2 の生徒に蒸留した。**どの生徒も精度は教師とほぼ同じ**で、速さの差は GPU では小さく（教師も 2 ms）、**CPU で大きい**。
+
+### 公開しているモデル（Hugging Face、private）
+
+| 用途 | リポジトリ | 構成 | CPU（1 顔） |
+|---|---|---|---|
+| GPU あり・精度優先 | [`fujielab/fujielab-fer-nano`](https://huggingface.co/fujielab/fujielab-fer-nano) | ConvNeXt-V2 nano、頭 512、入力 224（28.5M） | 24.1 ms |
+| GPU なし・速度優先 | [`fujielab/fujielab-fer-atto-192`](https://huggingface.co/fujielab/fujielab-fer-atto-192) | ConvNeXt-V2 atto、頭 256、入力 192（11.2M） | 8.2 ms |
+
+```python
+fer = FaceExpressionRecognizer(weights="fujielab/fujielab-fer-atto-192")   # private なので事前に `hf auth login`
+```
+
+```bash
+uv run fujielab-fer-demo --weights fujielab/fujielab-fer-nano
+uv run fujielab-fer-web --weights fujielab/fujielab-fer-atto-192
+FUJIELAB_FER_WEIGHTS=fujielab/fujielab-fer-atto-192 python my_app.py   # 環境変数でも指定できる
+```
+
+重みの safetensors の metadata に構成（backbone・頭の幅・入力の大きさ）が入っているので、ライブラリがそれに合わせてモデルを組む。
+`@<revision>` を付けると版を固定できる（例 `fujielab/fujielab-fer-nano@6ee0a23607333396c690bc86ff75bbf8e7f7844e`、完全なコミットのハッシュ）。
+
+### 比べた生徒（すべて 40 万 × 12 エポック）
+
+評価は fujielab-db のベンチマークと同じ顔の枠・同じ定義（UA は 7 表情、AU は 5 AU（1・2・4・6・12）の平均、DISFA は 3 フレームに 1 枚）。
+「一致」は学習に使っていない顔 4,000 での教師との表情の argmax の一致。速さは表情のモデルだけ・1 顔、GPU は RTX 4060 Ti（他のジョブなし、
+torch.compile ＋ CUDA Graph）、CPU は i9-12900K の 4 スレッド（`tools/speed_students.py` と同じ測り方）。
+
+| モデル | 頭 | 入力 | パラメータ | 一致 | RAF UA | AffectNet UA | CCC V / A | DISFA AU F1 / AUC | EmotioNet AU F1 / AUC | GPU B=1 | GPU 8 顔（1 顔あたり） | CPU |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 教師（py-feat v28、tiny） | 512 | 224 | 41.7M | — | 82.48 | 60.49 | 0.585 / 0.520 | 68.9 / 96.7 | 71.1 / 96.0 | 1.93 ms | 0.72 ms | 38.0 ms |
+| **nano**（HF） | 512 | 224 | 28.5M | 95.2 | **82.83** | 60.43 | 0.584 / 0.520 | 70.7 / 96.1 | 71.8 / 96.0 | 1.39 ms | 0.45 ms | 24.1 ms |
+| pico | 512 | 224 | 21.7M | 94.8 | 82.16 | 60.71 | 0.581 / 0.520 | 70.5 / 96.0 | 71.2 / 95.9 | 1.06 ms | 0.33 ms | 18.6 ms |
+| femto | 512 | 224 | 17.7M | 94.3 | 81.58 | 60.66 | 0.581 / 0.517 | 71.1 / 96.1 | 71.9 / 96.0 | 0.95 ms | 0.28 ms | 14.5 ms |
+| atto | 512 | 224 | 16.1M | 94.3 | 81.95 | 60.34 | 0.580 / 0.516 | 71.6 / 96.0 | 71.6 / 96.0 | 0.91 ms | 0.25 ms | 12.6 ms |
+| atto | 256 | 224 | 11.2M | 94.5 | 81.40 | 60.60 | 0.580 / 0.517 | 70.3 / 96.0 | 71.5 / 95.9 | 0.81 ms | 0.22 ms | 9.2 ms |
+| **atto**（HF、atto-192） | 256 | 192 | 11.2M | 93.4 | 82.09 | 60.60 | 0.581 / 0.516 | 70.5 / 95.9 | 71.6 / 96.0 | 0.75 ms | 0.19 ms | 8.2 ms |
+| atto | 256 | 160 | 11.2M | 93.7 | 80.04 | 60.17 | 0.577 / 0.514 | 69.1 / 96.0 | 71.9 / 96.0 | 0.71 ms | 0.17 ms | 7.1 ms |
+
+- 公開の 2 つの選び方: nano は表情・VA が最も教師に近く、メッシュ（0.46 px）・視線（2.68°）の差も最小。atto-192 は精度を保ったまま最も速い。
+  入力 160 は 192 より 1 ms ほど速いだけで RAF の UA が 2 ポイント下がるので採らなかった。pico・femto・atto（頭 512）は精度も速さも
+  2 つの間に入るだけ。
+- 「頭」は AU・メッシュなどの頭の幅（py-feat の `afg_channels`）。512 は教師の頭の重みから始め、256 は新しく学習する。CPU では
+  AU の頭（AFG）が atto の時間の 1/4 を占めていたので、256 にして 20% 速くした。
+- CPU での全体（検出込み、DISFA の動画、検出の入力 320）: 教師 45 ms → atto（頭 512）24 ms、検出を 3 フレームに 1 回にすると 33 → 11 ms（89 fps）。
+- atto（頭 512）の他の集合の UA（本モデル / 教師）: JAFFE 55.7 / 57.0・CK+ 87.8 / 87.3・AIST 58.2 / 58.0・FER2013 57.9 / 57.5・
+  **ExpW 50.8 / 57.8**。ExpW だけ下がるのは、教師が ExpW だけ他のモデルより 8 ポイント高い（学習データに入っている疑いがある）ことと合う。
+
+### 蒸留のやり方
+
+- **データ**: ラベルは使わない。コーパスの画像・動画から SCRFD で顔を検出し、py-feat と同じ切り出しの 256×256 の JPEG で貯める
+  （66.8 万顔、8.6 GB）: AffectNet train 28.7 万・Hazumi 18.7 万・CMU-MOSEI 7.8 万・MELD 7.2 万・CREMA-D 2.2 万・RAF-DB train 1.1 万・
+  RAVDESS 1.0 万。長い動画はキーフレームだけを復号（全フレームの復号の数十倍速い）。**評価に使う集合（AffectNet val・RAF-DB test・DISFA・
+  EmotioNet・CK+・JAFFE・AIST・FER2013・ExpW）は使っていない**。
+- **学習**: オンラインの蒸留（教師と生徒が同じ拡張の入力を見る。教師は fp16）。拡張はアフィン・左右反転・色・白黒・ぼかし・低解像度。
+  損失は表情 KL・AU の BCE・視線の 180 ビンの KL・VA/メッシュ/姿勢/ブレンドシェイプの L1（教師の出力の標準偏差で割る）。
+  生徒の backbone は ImageNet の事前学習、頭は形が同じなら教師の重みから。AdamW（lr 1e-3、cosine、warmup 1,500）、バッチ 128、
+  40 万 × 12 エポック、重みの EMA、torch.compile。RTX 2080 Ti 1 枚で 2.5〜3.5 時間（atto 約 520 枚/秒、nano 約 385 枚/秒）。
+  JPEG の復号（nvJPEG）と拡張は GPU で行う（silver7 は CPU が 8 コアしかない）。
+- 伸び方: どの生徒も 1 エポック目で AU はほぼ教師に並び、表情の UA は 6 エポックほどで追いつく。
+
+### 手順（silver7 での例）
+
+```bash
+# 0. silver7 用の環境（home はマシンごとなので、リポジトリの .venv とは別に作る）
+UV_PROJECT_ENVIRONMENT=/home/fujie/venvs/fujielab-fer uv sync --extra web
+PY=/home/fujie/venvs/fujielab-fer/bin/python
+
+# 1. 顔のチップを貯める（7 プロセス、約 1.5 時間。止めても続きから）
+setsid nohup $PY distill/extract_faces.py --out /home/fujie/data/fer_distill --workers 7 \
+    --pidfile /home/fujie/data/logs/extract.pid > /home/fujie/data/logs/extract.log 2>&1 &
+
+# 2. 評価用の集合（fujielab-db のベンチマークの環境で。ベンチマークと同じ顔の枠）
+<fujielab-db>/benchmark/facial_expression/.venv/bin/python distill/make_benchpack.py --out <...>/benchpack.pkl
+
+# 3. 学習（1 本を GPU 1 枚で。止める: kill -- -$(cat /home/fujie/data/runs/<名前>/pid)）
+cat /home/fujie/data/fer_distill/*/w*.bin > /dev/null      # ページキャッシュに載せる（HDD のランダム読みを避ける）
+C="--epochs 12 --epoch-size 400000 --bs 128 --lr 1e-3 --warmup 1500 --compile"
+bash distill/run.sh nano_t512 0 --backbone convnextv2_nano.fcmae_ft_in22k_in1k $C
+bash distill/run_queue.sh 1 atto_s256_i192 "--backbone convnextv2_atto.fcmae_ft_in1k --afg-channels 256 --input-size 192 $C" \
+                            atto_s256_i160 "--backbone convnextv2_atto.fcmae_ft_in1k --afg-channels 256 --input-size 160 $C"
+
+# 4. 結果の表（エポックごと、または --last で最後だけ）
+python3 distill/summarize.py /home/fujie/data/runs/nano_t512 /home/fujie/data/runs/atto_s256_i192 --last
+
+# 5. ライブラリ経由で確かめる・速さを測る（重みはそのまま --weights に渡せる）
+uv run python tools/validate_benchmark.py --corpora raf,affectnet --weights <run>/student_ep12.safetensors
+uv run python tools/speed_students.py --device cpu --threads 4
+
+# 6. Hugging Face に置く（model.safetensors ＋ config.json ＋ README.md のフォルダを作って）
+hf repos create fujielab/<名前> --type model --private
+hf upload fujielab/<名前> <フォルダ> .
+```
+
+`distill/profile_step.py` は学習の 1 ステップの内訳（読み込み・復号と拡張・教師・生徒）を測る。
+
+### 学習で気をつけること
+
+- RTX 2080 Ti（Turing）は bf16 が遅いので fp16。fp16 では、頭のメッシュの射影がまれにあふれて NaN になったので、メッシュの融合を fp32 で
+  計算し、生徒の `proj` の出力の大きさを教師に合わせてから始める。教師の出力が有限でない顔は損失から外す（ログの `teacher_nonfinite`）。
+- 頭の幅を教師と変える（256 など）と教師から重みを写せない。AU の頭の `SCHead.s` は py-feat と同じ乱数で初期化する（0 にすると勾配が 0 で
+  AU が全く学習されない。一度これで 12 エポックを無駄にした）。
+- 顔の切り出しを並列で回すときは、同じ番号の worker が 2 つ動かないように（同じファイルに追記して索引が壊れる。今は排他のロックで防ぐ）。
+  `pkill -f` で止めると、spawn した子（`multiprocessing.spawn`）が残るので、`--pidfile` のプロセスのグループごと止める。
+
 ## 重み・ライセンス
 
 - **表情のモデル**: HF の [`py-feat/face_multitask_v2`](https://huggingface.co/py-feat/face_multitask_v2) の
@@ -176,6 +289,8 @@ AU の確率は最大で 0.09 ほど動く顔があるが、これは AU のグ�
   `FUJIELAB_FER_WEIGHTS` でローカルのファイルを指定できる。
 - **顔の検出**: insightface の SCRFD（`buffalo_l/det_10g.onnx`）。`~/.insightface/models/buffalo_l/` に無ければ
   insightface の GitHub のリリースから取得（md5 を確認）。insightface の学習済みモデルは**非商用の研究用**。
+- **蒸留した生徒**（`fujielab/fujielab-fer-*`、private）: 教師（py-feat v28）と学習に使ったコーパス（AffectNet・Hazumi など）の条件を
+  引き継ぎ、**研究目的のみ・非商用**。
 - **コード**: `_pyfeat_v2.py` は py-feat 2.1.3（MIT License, © 2022 Jin Hyun Cheong ほか）のモデルの定義を元にしている。
 
 ## 注意
