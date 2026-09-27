@@ -151,6 +151,7 @@ def main(argv=None):
     ap.add_argument("--det-size", type=int, default=640)
     ap.add_argument("--det-backend", default="auto", choices=["auto", "tensorrt", "cuda", "cpu"])
     ap.add_argument("--max-faces", type=int, default=0)
+    ap.add_argument("--weights", default=None, help="表情のモデルの重み（省略時は py-feat v28。蒸留した生徒の safetensors も可）")
     ap.add_argument("--no-compile", action="store_true", help="torch.compile を使わない（起動が速い）")
     a = ap.parse_args(argv)
 
@@ -159,7 +160,7 @@ def main(argv=None):
     from ..recognizer import FaceExpressionRecognizer
 
     print("[fujielab-fer-web] モデルの準備中（torch.compile は初回に 1 分ほど）...", flush=True)
-    fer = FaceExpressionRecognizer(device=a.device, det_size=a.det_size, det_backend=a.det_backend,
+    fer = FaceExpressionRecognizer(weights=a.weights, device=a.device, det_size=a.det_size, det_backend=a.det_backend,
                                    max_faces=a.max_faces, compile=not a.no_compile)
     app = create_app(fer)
     ssl = {}

@@ -30,6 +30,7 @@ EXPAND_BBOX = 1.2
 HF_REPO = "py-feat/face_multitask_v2"
 HF_FILE = "face_multitask_v28.safetensors"
 HF_REVISION = "66c65f28f15394347db9333833250b73a052486d"
+STUDENT_FILE = "model.safetensors"   # 蒸留した生徒の HF のリポジトリの中の重みのファイル名
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 
@@ -45,13 +46,44 @@ OUT_DIM = _o
 
 
 def resolve_weights(path: str | None = None) -> str:
-    """重みのパス。指定 → 環境変数 ``FUJIELAB_FER_WEIGHTS`` → HF から取得（リビジョン固定）。"""
+    """重みのパス。指定 → 環境変数 ``FUJIELAB_FER_WEIGHTS`` → HF から py-feat v28 を取得（リビジョン固定）。
+
+    指定がローカルに無く ``<owner>/<name>``（``@<revision>`` も可）の形なら、Hugging Face のリポジトリとみなして
+    ``model.safetensors`` を取得する（例: 蒸留した生徒 ``fujielab/fujielab-fer-nano``。private なら ``hf auth login`` 済みで）。
+    """
     path = path or os.environ.get("FUJIELAB_FER_WEIGHTS")
-    if path:
-        return path
     from huggingface_hub import hf_hub_download
 
-    return hf_hub_download(HF_REPO, HF_FILE, revision=HF_REVISION)
+    if not path:
+        return hf_hub_download(HF_REPO, HF_FILE, revision=HF_REVISION)
+    if os.path.exists(path):
+        return path
+    repo, _, rev = path.partition("@")
+    if repo.count("/") == 1 and not repo.startswith((".", "/")):
+        return hf_hub_download(repo, STUDENT_FILE, revision=rev or None)
+    raise FileNotFoundError(path)
+
+
+def load_model(path: str) -> MultitaskV28:
+    """safetensors → ``MultitaskV28``（AFG は fuse 済み）。py-feat の配布の重み（教師）と、蒸留した生徒
+    （distill/train.py が書く。metadata の config に backbone の名前、AFG は fuse 済みの形）の両方を読む。"""
+    import json
+
+    from safetensors import safe_open
+    from safetensors.torch import load_file
+
+    sd = load_file(path, device="cpu")
+    if any(k.startswith("afg.heads.") for k in sd):          # py-feat の配布の重み
+        model = MultitaskV28()
+        model.load_pyfeat_state_dict(sd)
+        model.afg.fuse()
+        return model
+    with safe_open(path, framework="pt", device="cpu") as f:
+        cfg = json.loads((f.metadata() or {}).get("config", "{}"))
+    model = MultitaskV28({k: cfg[k] for k in ("backbone", "afg_channels", "image_size") if k in cfg})
+    model.afg.fuse()
+    model.load_state_dict(sd, strict=True)
+    return model
 
 
 @dataclass
@@ -81,6 +113,7 @@ class MultitaskEngine:
         device: "cuda"・"cuda:1"・"cpu" など
         amp: autocast（CUDA の既定は True = py-feat の既定と同じ）
         amp_dtype: "bf16"（学習と同じ、既定）または "fp16"
+        model: 重みを読み込み済みの ``MultitaskV28``（``weights`` の代わりに。AFG は fuse() 済みであること）
         cuda_graph: CUDA Graph を使う（CUDA の既定は True）
         max_batch: 一度に流す顔の数の上限（グラフは 1,2,4,…,max_batch の大きさで作り、端数は 0 で埋める）
         with_gaze / with_blendshapes: 視線・ブレンドシェイプの頭を回すか（False にすると少し速い。出力は NaN）
@@ -91,8 +124,7 @@ class MultitaskEngine:
     def __init__(self, weights: str | None = None, device: str = "cuda", amp: bool | None = None,
                  cuda_graph: bool | None = None, max_batch: int = 8, with_gaze: bool = True,
                  with_blendshapes: bool = True, channels_last: bool = True, compile: bool | str = False,
-                 amp_dtype: str = "bf16"):
-        from safetensors.torch import load_file
+                 amp_dtype: str = "bf16", model: torch.nn.Module | None = None):
 
         self.device = torch.device(device)
         is_cuda = self.device.type == "cuda"
@@ -103,9 +135,8 @@ class MultitaskEngine:
         self.max_batch = max_batch
         self.buckets = [b for b in (1, 2, 4, 8, 16, 32, 64) if b < max_batch] + [max_batch]
 
-        model = MultitaskV28()
-        model.load_pyfeat_state_dict(load_file(resolve_weights(weights), device="cpu"))
-        model.afg.fuse()
+        if model is None:
+            model = load_model(resolve_weights(weights))
         self.model = model.to(self.device).eval()
         self.channels_last = channels_last and is_cuda
         if self.channels_last:
@@ -128,7 +159,8 @@ class MultitaskEngine:
         """chips_u8: [B,256,256,3] uint8 BGR（GPU）→ [B, OUT_DIM] float32。"""
         x = chips_u8.permute(0, 3, 1, 2).flip(1).float()                  # BGR→RGB、[B,3,256,256]、0〜255
         # py-feat: /255 → 224 に antialias の縮小 → ImageNet の正規化（縮小は線形なので /255 を正規化にまとめる）
-        x = F.interpolate(x, size=(MODEL_INPUT, MODEL_INPUT), mode="bilinear", antialias=True, align_corners=False)
+        size = self.model.cfg.get("image_size", MODEL_INPUT)   # 生徒は 224 より小さいことがある
+        x = F.interpolate(x, size=(size, size), mode="bilinear", antialias=True, align_corners=False)
         x = (x - self._mean) / self._std
         if self.channels_last:
             x = x.contiguous(memory_format=torch.channels_last)

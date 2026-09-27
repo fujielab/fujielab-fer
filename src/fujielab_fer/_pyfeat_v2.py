@@ -112,7 +112,8 @@ class FGG(nn.Module):
 class SCHead(nn.Module):
     def __init__(self, n_au: int, ch: int):
         super().__init__()
-        self.s = nn.Parameter(torch.zeros(n_au, ch))
+        # py-feat と同じ初期化（0 にすると relu の勾配が 0 で学習が進まない。教師から写せない幅の生徒で問題になる）
+        self.s = nn.Parameter(torch.randn(n_au, ch) * 0.02)
 
     def forward(self, h):
         h_norm = F.normalize(F.relu(h), dim=-1)
@@ -148,8 +149,11 @@ class _MeshFusion(nn.Module):
         self.norm_lmk = nn.LayerNorm(lmk_dim)
 
     def fuse(self, gap, mesh):
-        mesh_xy = mesh[:, :, :2].reshape(mesh.shape[0], N_MESH * 2)
-        return torch.cat([self.norm_bb(gap), self.norm_lmk(self.proj_lmk(mesh_xy))], dim=-1)
+        # fp16 では proj_lmk の出力が大きいとあふれて LayerNorm が NaN になる（学習の初め）ので、ここは fp32 で
+        mesh_xy = mesh[:, :, :2].reshape(mesh.shape[0], N_MESH * 2).float()
+        with torch.autocast(mesh.device.type, enabled=False):
+            lmk = self.norm_lmk(self.proj_lmk(mesh_xy))
+            return torch.cat([self.norm_bb(gap.float()), lmk], dim=-1).to(gap.dtype)
 
 
 class UnifiedFeatures(_MeshFusion):
@@ -225,24 +229,27 @@ class GazeHead(nn.Module):
         edges = torch.linspace(lo_deg, hi_deg, n_bins + 1)
         self.register_buffer("bin_centers", torch.deg2rad(0.5 * (edges[:-1] + edges[1:])), persistent=False)
 
-    def forward(self, unified, eye_l, eye_r, pose):
+    def forward(self, unified, eye_l, eye_r, pose, return_logits: bool = False):
         R = rodrigues(pose[:, :3].float())
         pose_6d = R[:, :, :2].reshape(pose.shape[0], 6).to(unified.dtype)
         xl = torch.cat([unified, eye_l, pose_6d], dim=-1)
         xr = torch.cat([unified, eye_r, pose_6d], dim=-1)
         logits = (0.5 * (self.left(xl) + self.right(xr))).view(-1, 2, self.n_bins)
-        return (logits.softmax(dim=-1) * self.bin_centers.to(logits.dtype)).sum(dim=-1)
+        gaze = (logits.softmax(dim=-1) * self.bin_centers.to(logits.dtype)).sum(dim=-1)
+        return (gaze, logits) if return_logits else gaze
 
 
 class MultitaskV28(nn.Module):
     """入力 ``[B,3,224,224]``（ImageNet の正規化済み）→ dict（py-feat の MEGraphAUv2.forward の出力の推論に使う部分）。"""
 
-    def __init__(self, cfg: dict | None = None, pretrained_backbone: bool = False):
+    def __init__(self, cfg: dict | None = None, pretrained_backbone: bool = False, drop_path_rate: float = 0.0):
+        """``cfg`` で ``V28_CONFIG`` を上書きする。``backbone`` を timm の別のモデル（例 ``convnextv2_atto.fcmae_ft_in1k``）
+        にすると、同じ頭を持つ軽いモデル（蒸留の生徒）になる。"""
         super().__init__()
         c = dict(V28_CONFIG, **(cfg or {}))
         self.cfg = c
         self.backbone = timm.create_model(c["backbone"], pretrained=pretrained_backbone, features_only=True,
-                                          out_indices=[-2, -1])
+                                          out_indices=[-2, -1], drop_path_rate=drop_path_rate)
         chs, reds = self.backbone.feature_info.channels(), self.backbone.feature_info.reduction()
         in_ch, A = chs[-1], c["afg_channels"]
         self.proj = nn.Conv2d(in_ch, A, 1, bias=False)
@@ -264,7 +271,7 @@ class MultitaskV28(nn.Module):
         sd = {k: v for k, v in sd.items() if not k.startswith("log_var_")}
         self.load_state_dict(sd, strict=True)
 
-    def forward(self, x, with_gaze: bool = True, with_blendshapes: bool = True):
+    def forward(self, x, with_gaze: bool = True, with_blendshapes: bool = True, gaze_logits: bool = False):
         c4, c5 = self.backbone(x)
         X = self.proj(c5)
         gX = X.mean(dim=(-2, -1))
@@ -278,5 +285,9 @@ class MultitaskV28(nn.Module):
             out["blendshapes"] = self.blendshape(gX, mesh)
         if with_gaze:
             eye_l, eye_r = self.gaze_eye_enc(c4, mesh)
-            out["gaze"] = self.gaze(unified, eye_l, eye_r, pose)
+            g = self.gaze(unified, eye_l, eye_r, pose, return_logits=gaze_logits)
+            if gaze_logits:
+                out["gaze"], out["gaze_logits"] = g
+            else:
+                out["gaze"] = g
         return out

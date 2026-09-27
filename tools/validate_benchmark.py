@@ -39,10 +39,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--corpora", default="raf,affectnet")
     ap.add_argument("--compile", action="store_true")
+    ap.add_argument("--weights", default=None, help="表情のモデルの重み（省略時は py-feat v28。蒸留した生徒も可）")
     a = ap.parse_args()
     from ferbench import datasets as D  # ベンチマークのコード（コーパスの一覧・画像の読み込み）
 
-    eng = MultitaskEngine(device="cuda", compile=a.compile, max_batch=16)
+    eng = MultitaskEngine(a.weights, device="cuda", compile=a.compile, max_batch=16)
     for corpus in a.corpora.split(","):
         df = D.load(corpus)
         bx = np.load(BENCH / f".cache/boxes/{corpus}.npz")

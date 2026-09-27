@@ -128,6 +128,7 @@ class SCRFD:
         det_size: 検出器の入力の大きさ（正方形の一辺）。640 がベンチマークと同じ。カメラの前の人のように顔が大きい
             ときは 320〜480 にすると速い（小さい顔を見落としやすくなる）
         thresh: スコアの閾値（insightface の既定 0.5）
+        threads: onnxruntime のスレッドの数（省略時: GPU では 1、CPU では最大 8）
         backend: "auto"（TensorRT があれば TensorRT の fp16、無ければ CUDA）・"tensorrt"・"cuda"・"cpu"。
             TensorRT は初回にエンジンを作るのに数分〜十数分かかる（``~/.cache/fujielab_fer/trt/det<size>`` に保存して
             次からは数秒）。TensorRT は optional の依存（``uv sync --extra tensorrt``）
@@ -137,14 +138,18 @@ class SCRFD:
     NUM_ANCHORS = 2
 
     def __init__(self, weights: str | None = None, device: str = "cuda", det_size: int = 640, thresh: float = 0.5,
-                 nms_thresh: float = 0.4, threads: int = 1, backend: str = "auto"):
+                 nms_thresh: float = 0.4, threads: int | None = None, backend: str = "auto"):
         import onnxruntime as ort
 
         ort.set_default_logger_severity(3)   # 形の検査などの無害な警告を出さない
         so = ort.SessionOptions()
-        so.intra_op_num_threads = threads
-        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         providers, self.backend = _providers(device, backend, int(det_size))
+        if threads is None:   # GPU では 1（CPU の手間は小さい）、CPU では最大 8（1 本だと 640 で 180 ms、8 本で 31 ms）
+            threads = 1 if self.backend in ("cuda", "tensorrt") else min(8, os.cpu_count() or 1)
+        so.intra_op_num_threads = threads
+        # 検出が終わった後もスレッドが空回りして CPU を占め、表情のモデル（torch）が遅くなるのを防ぐ
+        so.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         self.sess = ort.InferenceSession(resolve_det_weights(weights), so, providers=providers)
         self.input_name = self.sess.get_inputs()[0].name
         self.output_names = [o.name for o in self.sess.get_outputs()]

@@ -107,6 +107,7 @@ def main(argv=None):
     ap.add_argument("--detect-interval", type=int, default=1)
     ap.add_argument("--max-faces", type=int, default=0)
     ap.add_argument("--smoothing", type=float, default=0.5, help="出力・枠の EMA の係数（今のフレームの重み、1 = なし）")
+    ap.add_argument("--weights", default=None, help="表情のモデルの重み（省略時は py-feat v28。蒸留した生徒の safetensors も可）")
     ap.add_argument("--no-compile", action="store_true", help="torch.compile を使わない（起動が速い）")
     ap.add_argument("--no-gaze", action="store_true")
     ap.add_argument("--out", default=None, help="描画した動画の保存先")
@@ -129,7 +130,7 @@ def main(argv=None):
 
     print("[fujielab-fer] モデルの準備中（torch.compile は初回に 1 分ほどかかります）...", flush=True)
     sm = a.smoothing if a.smoothing < 1 else 0.0
-    fer = FaceExpressionRecognizer(device=a.device, det_size=a.det_size, det_backend=a.det_backend,
+    fer = FaceExpressionRecognizer(weights=a.weights, device=a.device, det_size=a.det_size, det_backend=a.det_backend,
                                    detect_interval=a.detect_interval, max_faces=a.max_faces, box_smoothing=sm,
                                    output_smoothing=sm, compile=not a.no_compile, with_gaze=not a.no_gaze)
     print(f"[fujielab-fer] 準備完了（検出: {fer.detector.backend}）", flush=True)

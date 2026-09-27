@@ -26,6 +26,7 @@ def main(argv=None):
     ap.add_argument("--det-size", type=int, default=640)
     ap.add_argument("--det-backend", default="auto")
     ap.add_argument("--detect-interval", type=int, default=1)
+    ap.add_argument("--weights", default=None, help="表情のモデルの重み（省略時は py-feat v28。蒸留した生徒の safetensors も可）")
     ap.add_argument("--no-compile", action="store_true")
     ap.add_argument("--no-gaze", action="store_true")
     a = ap.parse_args(argv)
@@ -36,7 +37,7 @@ def main(argv=None):
     from .recognizer import FaceExpressionRecognizer
 
     t0 = time.time()
-    fer = FaceExpressionRecognizer(device=a.device, det_size=a.det_size, det_backend=a.det_backend,
+    fer = FaceExpressionRecognizer(weights=a.weights, device=a.device, det_size=a.det_size, det_backend=a.det_backend,
                                    detect_interval=a.detect_interval, compile=not a.no_compile,
                                    with_gaze=not a.no_gaze, with_blendshapes=not a.no_gaze)
     dev = fer.device
