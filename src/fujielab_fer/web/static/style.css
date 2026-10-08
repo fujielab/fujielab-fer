@@ -100,6 +100,7 @@ code { font-size: 12px; background: var(--track); padding: 1px 5px; border-radiu
 }
 .placeholder p { margin: 0; max-width: 520px; }
 .placeholder .hint { font-size: 13px; color: #ffb4a8; }
+.placeholder .hint-ok { font-size: 13px; color: #c9ced8; }
 .placeholder code { background: #262b36; color: #e7e9ee; }
 
 .controls {
@@ -113,6 +114,7 @@ select {
   font: inherit; font-size: 13px; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
   border-radius: 8px; padding: 4px 6px; max-width: 200px;
 }
+#srcSel { max-width: 300px; }
 input[type=range] { width: 90px; }
 button {
   font: inherit; font-size: 13px; font-weight: 600; border-radius: 8px; padding: 6px 14px; cursor: pointer;
@@ -166,3 +168,17 @@ canvas.timeline { width: 100%; height: 120px; display: block; }
 .tgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); gap: 6px; font-size: 12px; }
 .tgrid div { display: flex; justify-content: space-between; gap: 6px; color: var(--muted); }
 .tgrid b { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 600; }
+
+.codec { display: flex; flex-direction: column; gap: 8px; }
+.codec-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; }
+.codec-head h2 { margin: 0; }
+.codec-ctl { display: inline-flex; align-items: center; gap: 10px; }
+.codec-ctl label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+.codec-note { margin: 0; color: var(--muted); font-size: 12px; }
+.faces { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.faces figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.faces canvas { width: 100%; max-width: 260px; aspect-ratio: 1; display: block; background: var(--bg);
+  border-radius: var(--radius); }
+.faces figcaption { font-size: 12px; color: var(--muted); }
+canvas.codec-tl { width: 100%; height: 230px; display: block; }
+canvas.tokens { width: 100%; height: 90px; display: block; }

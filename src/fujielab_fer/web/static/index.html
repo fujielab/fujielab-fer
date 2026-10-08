@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>fujielab-fer ライブデモ</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -27,8 +28,9 @@
       <video id="video" playsinline muted></video>
       <canvas id="overlay"></canvas>
       <div class="placeholder" id="placeholder">
-        <p>カメラの映像から表情・valence/arousal・AU・視線・頭部姿勢を推定します。</p>
-        <button id="startBig" class="primary big">カメラを開始</button>
+        <p>カメラ（または下の「入力」で選んだ対話の動画）の映像から、表情・valence/arousal・AU・視線・頭部姿勢を推定します。</p>
+        <button id="startBig" class="primary big">開始</button>
+        <p class="hint-ok" id="phStatus" hidden></p>
         <p class="hint" id="secureHint" hidden>このページは安全な接続（HTTPS か localhost）ではないため、ブラウザがカメラを使わせません。
           <code>ssh -L 8000:localhost:8000 サーバー</code> で転送して <code>http://localhost:8000</code> を開くか、
           サーバーを <code>--ssl</code> 付きで起動してください。</p>
@@ -37,7 +39,10 @@
 
     <div class="controls">
       <button id="startBtn" class="primary">開始</button>
-      <label>カメラ <select id="camSel"><option value="">既定</option></select></label>
+      <label title="カメラか、研究室のコーパスの対話の動画（サーバーが変換したものを繰り返し再生）">入力
+        <select id="srcSel"><option value="camera">カメラ</option></select></label>
+      <label id="camLabel">カメラ <select id="camSel"><option value="">既定</option></select></label>
+      <label class="chk" id="audioLabel" hidden><input id="audio" type="checkbox" checked>音声</label>
       <label title="サーバーへ送る画像の長辺（小さいほど速い）">送信 <select id="sendSize">
         <option value="480">480</option><option value="640" selected>640</option><option value="960">960</option>
         <option value="1280">1280</option></select></label>
@@ -50,6 +55,26 @@
       <label class="chk"><input id="showMesh" type="checkbox" checked>メッシュ</label>
       <label class="chk"><input id="showGaze" type="checkbox" checked>視線</label>
       <button id="recBtn" class="ghost" title="結果を JSONL で保存">● 記録</button>
+    </div>
+
+    <div class="card codec" id="codecCard" hidden>
+      <div class="codec-head">
+        <h2>符号化 → 復号 <span class="muted" id="codecInfo"></span></h2>
+        <div class="codec-ctl">
+          <label title="使うコードブックの数（少ないほどビットレートが低い）">コードブック <select id="codecNq"></select></label>
+          <span class="muted" id="codecRate"></span>
+        </div>
+      </div>
+      <p class="codec-note">選んだ顔の特徴（表情・AU・ブレンドシェイプ・頭の向き・視線）を 25 Hz にそろえ、12.5 Hz のトークンに
+        符号化してから復号したもの。左右の顔と下の線が近いほど、トークンにその情報が残っている。</p>
+      <div class="faces">
+        <figure><canvas id="faceOrig"></canvas><figcaption>元の特徴</figcaption></figure>
+        <figure><canvas id="faceRec"></canvas><figcaption>トークンから復号</figcaption></figure>
+      </div>
+      <h2>推移 <span class="muted">直近 10 秒（実線 = 元、破線 = 復号、右端の数字 = 相関）</span></h2>
+      <canvas id="codecTl" class="codec-tl"></canvas>
+      <h2>トークン <span class="muted">行 = コードブック、色 = コードの番号</span></h2>
+      <canvas id="tokCanvas" class="tokens"></canvas>
     </div>
   </section>
 

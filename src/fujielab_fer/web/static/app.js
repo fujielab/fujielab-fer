@@ -35,7 +35,7 @@ let colors = {};
 function readColors() {
   const cs = getComputedStyle(document.documentElement);
   const v = (n) => cs.getPropertyValue(n).trim();
-  colors = { ink: v("--ink"), muted: v("--muted"), line: v("--line"), track: v("--track"), accent: v("--accent"),
+  colors = { ink: v("--ink"), panel: v("--panel"), muted: v("--muted"), line: v("--line"), track: v("--track"), accent: v("--accent"),
     emo: EMO.map((e) => v(`--emo-${e.key}`)) };
 }
 readColors();
@@ -81,6 +81,58 @@ function stopCamera() {
   if (S.stream) S.stream.getTracks().forEach((t) => t.stop());
   S.stream = null;
   video.srcObject = null;
+  if (video.getAttribute("src")) { video.pause(); video.removeAttribute("src"); video.load(); }
+}
+
+// ---------------------------------------------------------------- 動画の入力（コーパスの対話の動画）
+const isCamera = () => $("srcSel").value === "camera";
+let samples = [];
+
+async function loadSamples() {
+  try {
+    samples = (await (await fetch("/api/samples")).json()).samples;
+  } catch (e) { return; }
+  const sel = $("srcSel"), cur = sel.value;
+  const groups = {};
+  for (const s of samples) (groups[s.corpus_ja] ||= []).push(s);
+  const mark = { ready: "", preparing: "（変換中）", none: "（未変換）", error: "（エラー）" };
+  sel.innerHTML = `<option value="camera">カメラ</option>` + Object.entries(groups).map(([g, list]) =>
+    `<optgroup label="${g}">` + list.map((s) =>
+      `<option value="${s.id}" ${s.state === "error" ? "disabled" : ""}>${s.title}${mark[s.state] ?? ""}</option>`).join("")
+    + "</optgroup>").join("");
+  if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
+  if (samples.some((s) => s.state === "preparing")) setTimeout(loadSamples, 3000);
+}
+loadSamples();
+
+async function waitSample(id) {
+  const st = $("phStatus");
+  await fetch(`/api/samples/${id}/prepare`, { method: "POST" });
+  for (;;) {
+    const s = (await (await fetch("/api/samples")).json()).samples.find((x) => x.id === id);
+    if (!s || s.state === "error") throw new Error(s ? s.error : "動画がありません");
+    if (s.state === "ready") { st.hidden = true; return; }
+    st.hidden = false; st.textContent = "動画をブラウザ向けに変換しています（初回だけ、1 分ほど）…";
+    $("placeholder").hidden = false;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+async function startVideo(id) {
+  stopCamera();
+  await waitSample(id);
+  if (!S.running && !S.starting) return;
+  video.src = `/samples/${id}.mp4`;
+  video.loop = true;
+  video.muted = !$("audio").checked;
+  await video.play();
+}
+
+async function startSource() {
+  const cam = isCamera();
+  $("camLabel").hidden = !cam;
+  $("audioLabel").hidden = cam;
+  if (cam) await startCamera(); else await startVideo($("srcSel").value);
 }
 
 // ---------------------------------------------------------------- サーバーとの接続
@@ -107,8 +159,10 @@ function setConn(text, cls) {
 
 function sendConfig() {
   if (!S.ws || S.ws.readyState !== 1) return;
-  S.ws.send(JSON.stringify({ type: "config", detect_interval: +$("detInt").value, smoothing: +$("smooth").value,
-    mesh: $("showMesh").checked }));
+  const c = { type: "config", detect_interval: +$("detInt").value, smoothing: +$("smooth").value,
+    mesh: $("showMesh").checked, select: S.selected };
+  if (C.info) c.codec_nq = +$("codecNq").value;
+  S.ws.send(JSON.stringify(c));
 }
 
 function onMessage(m) {
@@ -118,6 +172,7 @@ function onMessage(m) {
     $("server").textContent = `${gpu} ・ 検出 ${m.det_backend} ${m.det_size}${m.compile ? " ・ compile" : ""}`;
     $("server").title = $("server").textContent;
     if (m.aus) buildPanel(m.aus);
+    setupCodec(m.codec);
     return;
   }
   if (m.type !== "result" && m.type !== "error") return;
@@ -174,7 +229,7 @@ function pickFace(faces) {
   if (sel) return sel;
   const area = (f) => (f.box[2] - f.box[0]) * (f.box[3] - f.box[1]);
   const f = faces.reduce((a, b) => (area(b) > area(a) ? b : a));
-  if (S.selected !== f.id) { S.selected = f.id; S.history = []; }
+  if (S.selected !== f.id) { S.selected = f.id; S.history = []; sendConfig(); }
   return f;
 }
 
@@ -191,6 +246,7 @@ function onResult(m) {
     $("recBtn").textContent = `■ 停止（${S.recording.length}）`;
   }
   updatePanel(f, m.timings);
+  if (m.codec) onCodec(m.codec);
 }
 
 const deg = (r) => `${(r * 180 / Math.PI).toFixed(0)}°`;
@@ -233,7 +289,7 @@ function updatePanel(f, timings) {
     $("gYaw").textContent = signedDeg(f.gaze[1], "本人の右", "本人の左");
   }
   if (timings) {
-    const names = { decode: "JPEG", detect: "検出", crop: "切り出し", model: "表情", server: "合計" };
+    const names = { decode: "JPEG", detect: "検出", crop: "切り出し", model: "表情", codec: "符号化", server: "合計" };
     $("timings").innerHTML = Object.entries(names).filter(([k]) => k in timings)
       .map(([k, n]) => `<div>${n}<b>${timings[k].toFixed(1)}</b></div>`).join("")
       + `<div>往復<b>${S.rttEma == null ? "–" : S.rttEma.toFixed(0)}</b></div>`;
@@ -392,21 +448,24 @@ overlay.addEventListener("click", (ev) => {
   const y = (ev.clientY - r.top - R.y) / k;
   if ($("mirror").checked) x = R.w / k - x;
   const hit = m.faces.find((f) => x >= f.box[0] && x <= f.box[2] && y >= f.box[1] && y <= f.box[3]);
-  if (hit && hit.id !== S.selected) { S.selected = hit.id; S.history = []; }
+  if (hit && hit.id !== S.selected) { S.selected = hit.id; S.history = []; sendConfig(); }
 });
 
 // ---------------------------------------------------------------- 操作
 async function start() {
-  if (!window.isSecureContext || !navigator.mediaDevices) {
+  if (isCamera() && (!window.isSecureContext || !navigator.mediaDevices)) {
     $("secureHint").hidden = false;
     return;
   }
+  S.starting = true;
   try {
-    await startCamera();
+    await startSource();
   } catch (e) {
-    alert(`カメラを開けません: ${e.name} ${e.message}`);
+    S.starting = false;
+    alert(`${isCamera() ? "カメラ" : "動画"}を開けません: ${e.name || ""} ${e.message}`);
     return;
   }
+  S.starting = false;
   S.running = true;
   $("placeholder").hidden = true;
   $("startBtn").textContent = "停止";
@@ -430,6 +489,20 @@ function stop() {
 $("startBtn").onclick = () => (S.running ? stop() : start());
 $("startBig").onclick = start;
 $("camSel").onchange = async () => { if (S.running) { try { await startCamera(); } catch (e) { alert(e.message); } } };
+$("srcSel").onchange = async () => {
+  // 入力を替えたら、追跡・推移・符号化の状態を捨てる。動画は鏡像にしない
+  $("mirror").checked = isCamera();
+  video.classList.toggle("mirror", $("mirror").checked);
+  if (!isCamera() && +$("sendSize").value < 960) $("sendSize").value = "960";   // 動画は顔が小さいことが多い
+  $("camLabel").hidden = !isCamera();
+  $("audioLabel").hidden = isCamera();
+  S.selected = null; S.history = []; C.frames = []; C.tokens = [];
+  if (S.ws && S.ws.readyState === 1) S.ws.send(JSON.stringify({ type: "reset" }));
+  if (S.running) {
+    try { await startSource(); } catch (e) { alert(`開けません: ${e.message}`); }
+  }
+};
+$("audio").onchange = () => { video.muted = !$("audio").checked; };
 $("mirror").onchange = () => video.classList.toggle("mirror", $("mirror").checked);
 $("detInt").onchange = sendConfig;
 $("smooth").oninput = sendConfig;
@@ -453,6 +526,203 @@ $("recBtn").onclick = () => {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
-window.addEventListener("resize", drawPanels);
-if (!window.isSecureContext) $("secureHint").hidden = false;
+window.addEventListener("resize", () => { drawPanels(); drawCodec(); });
+if (!window.isSecureContext) $("secureHint").hidden = false;   // カメラだけの制限（動画の入力は使える）
 drawPanels();
+
+// ---------------------------------------------------------------- 符号化 → 復号（--codec のとき）
+const CODEC_SEC = 10, RATE = 25;
+const C = { info: null, frames: [], tokens: [], bsIdx: {} };
+// 推移に描く量: 取り出し方・範囲・名前
+const LANES = [
+  { ja: "顔 左右", get: (d) => d.rot[1], lo: -0.6, hi: 0.6, unit: "rad" },
+  { ja: "顔 上下", get: (d) => d.rot[0], lo: -0.5, hi: 0.5, unit: "rad" },
+  { ja: "視線 左右", get: (d) => d.gaze[1], lo: -0.6, hi: 0.6, unit: "rad" },
+  { ja: "笑顔", get: (d) => (bs(d, "mouthSmileLeft") + bs(d, "mouthSmileRight")) / 2, lo: 0, hi: 1 },
+  { ja: "口の開き", get: (d) => bs(d, "jawOpen"), lo: 0, hi: 0.6 },
+  { ja: "まばたき", get: (d) => (bs(d, "eyeBlinkLeft") + bs(d, "eyeBlinkRight")) / 2, lo: 0, hi: 1 },
+  { ja: "眉上げ", get: (d) => bs(d, "browInnerUp"), lo: 0, hi: 1 },
+  { ja: "喜び", get: (d) => d.emotion[1], lo: 0, hi: 1 },
+];
+const bs = (d, n) => d.blendshapes[C.bsIdx[n]] ?? 0;
+
+function setupCodec(info) {
+  C.info = info || null;
+  $("codecCard").hidden = !info;
+  if (!info) return;
+  C.bsIdx = Object.fromEntries(info.blendshapes.map((n, i) => [n, i]));
+  const opts = [];
+  for (let q = 1; q <= info.n_q; q *= 2) opts.push(q);
+  if (opts.at(-1) !== info.n_q) opts.push(info.n_q);
+  $("codecNq").innerHTML = opts.map((q) => `<option value="${q}" ${q === info.n_q ? "selected" : ""}>${q}</option>`).join("");
+  const tau = info.baseline_tau ? `、基準の引き算 ${info.baseline_tau} 秒` : "";
+  $("codecInfo").textContent = `${info.name}（土台 ${info.model === "t" ? "py-feat v28" : "nano"}、${info.K} 語${tau}、step ${info.step}）`;
+  updateRate();
+  C.frames = []; C.tokens = [];
+}
+
+function updateRate() {
+  if (!C.info) return;
+  const q = +$("codecNq").value, bits = Math.log2(C.info.K);
+  $("codecRate").textContent = `12.5 Hz × ${q} × ${bits} bit = ${(12.5 * q * bits).toFixed(0)} bit/s`;
+}
+$("codecNq").onchange = () => { updateRate(); sendConfig(); };
+
+function onCodec(c) {
+  for (const f of c.frames) C.frames.push(f);
+  for (const t of c.codes) C.tokens.push(t);
+  const nF = CODEC_SEC * RATE;
+  if (C.frames.length > nF) C.frames.splice(0, C.frames.length - nF);
+  if (C.tokens.length > nF / 2) C.tokens.splice(0, C.tokens.length - nF / 2);
+  drawCodec();
+}
+
+function drawCodec() {
+  if (!C.info || $("codecCard").hidden) return;
+  const last = C.frames.at(-1);
+  drawFace($("faceOrig"), last && last.valid ? last.orig : null);
+  drawFace($("faceRec"), last ? last.rec : null, last && !last.valid);
+  drawCodecTimeline();
+  drawTokens();
+}
+
+// 顔の絵: 頭の向き（ずらし・傾け）、目（まばたき・見開き・視線）、眉、口（笑顔・への字・開き・すぼめ）
+function drawFace(canvas, d, noFace = false) {
+  const { ctx, w, h } = fitCanvas(canvas);
+  ctx.clearRect(0, 0, w, h);
+  if (!d) {
+    ctx.fillStyle = colors.muted; ctx.font = "13px system-ui, sans-serif"; ctx.textAlign = "center";
+    ctx.fillText("顔なし", w / 2, h / 2);
+    return;
+  }
+  const mir = $("mirror").checked ? 1 : -1;      // 鏡像なら本人の右 = 画面の右
+  const R = Math.min(w, h) * 0.36, cx = w / 2, cy = h / 2 + 4;
+  const [pitch, yaw, roll] = d.rot;
+  const fx = Math.sin(yaw) * R * 0.45 * mir, fy = -Math.sin(pitch) * R * 0.45;
+  const top = d.emotion.indexOf(Math.max(...d.emotion));
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(-roll * mir);
+  // 頭
+  ctx.fillStyle = colors.track; ctx.strokeStyle = colors.line; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.ellipse(fx * 0.25, fy * 0.25, R * (1 - Math.abs(Math.sin(yaw)) * 0.12), R * 1.12, 0, 0, 2 * Math.PI);
+  ctx.fill(); ctx.stroke();
+  ctx.translate(fx, fy);
+  ctx.strokeStyle = colors.ink; ctx.fillStyle = colors.ink; ctx.lineCap = "round";
+  // 目
+  const gx = Math.max(-0.6, Math.min(0.6, d.gaze[1] - yaw)) * mir, gy = Math.max(-0.5, Math.min(0.5, d.gaze[0] - pitch));
+  for (const side of [-1, 1]) {
+    // 画面の左右 → 本人の左右（鏡像なら画面の右 = 本人の右）
+    const s = side * mir > 0 ? "Right" : "Left";
+    const open = Math.max(0.05, 1 - bs(d, `eyeBlink${s}`) + 0.6 * bs(d, `eyeWide${s}`) - 0.3 * bs(d, `eyeSquint${s}`));
+    const ex = side * R * 0.38, ey = -R * 0.18, ew = R * 0.2, eh = R * 0.12 * Math.min(open, 1.4);
+    ctx.fillStyle = colors.panel;
+    ctx.beginPath(); ctx.ellipse(ex, ey, ew, eh, 0, 0, 2 * Math.PI); ctx.fill();
+    ctx.lineWidth = 1.5; ctx.stroke();
+    if (open > 0.25) {
+      ctx.save(); ctx.beginPath(); ctx.ellipse(ex, ey, ew, eh, 0, 0, 2 * Math.PI); ctx.clip();
+      ctx.fillStyle = colors.ink;
+      ctx.beginPath(); ctx.arc(ex + gx * ew * 1.4, ey - gy * eh * 2.2, R * 0.075, 0, 2 * Math.PI); ctx.fill();
+      ctx.restore();
+    }
+    // 眉
+    const inner = bs(d, "browInnerUp"), outer = bs(d, `browOuterUp${s}`), down = bs(d, `browDown${s}`);
+    const by = ey - R * 0.22, lift = R * 0.16;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(ex - side * ew * 1.0, by - lift * (inner - down));          // 内側
+    ctx.lineTo(ex + side * ew * 1.1, by - lift * (outer - 0.6 * down) + R * 0.02);
+    ctx.stroke();
+  }
+  // 口
+  const smile = (bs(d, "mouthSmileLeft") + bs(d, "mouthSmileRight")) / 2;
+  const frown = (bs(d, "mouthFrownLeft") + bs(d, "mouthFrownRight")) / 2;
+  const stretch = (bs(d, "mouthStretchLeft") + bs(d, "mouthStretchRight")) / 2;
+  const pucker = Math.max(bs(d, "mouthPucker"), bs(d, "mouthFunnel"));
+  const jaw = bs(d, "jawOpen");
+  const my = R * 0.45, mw = R * (0.32 + 0.14 * smile + 0.1 * stretch - 0.14 * pucker);
+  const corner = my - R * 0.16 * (smile - frown), open = R * 0.42 * jaw;
+  ctx.lineWidth = 2.5; ctx.fillStyle = colors.emo[top];
+  ctx.beginPath();
+  ctx.moveTo(-mw, corner);
+  ctx.quadraticCurveTo(0, my - open * 0.15 + R * 0.04 * smile, mw, corner);
+  ctx.quadraticCurveTo(0, my + open + R * 0.1 * smile, -mw, corner);
+  ctx.closePath();
+  ctx.globalAlpha = 0.35; ctx.fill(); ctx.globalAlpha = 1; ctx.stroke();
+  ctx.restore();
+  // 表情の名前
+  ctx.fillStyle = colors.emo[top]; ctx.font = "600 13px system-ui, sans-serif"; ctx.textAlign = "center";
+  ctx.fillText(`${EMO[top].ja} ${(100 * d.emotion[top]).toFixed(0)}%${noFace ? "（顔なし）" : ""}`, w / 2, h - 6);
+}
+
+function corr(a, b) {
+  const n = a.length;
+  if (n < 10) return null;
+  const ma = a.reduce((x, y) => x + y, 0) / n, mb = b.reduce((x, y) => x + y, 0) / n;
+  let sab = 0, saa = 0, sbb = 0;
+  for (let i = 0; i < n; i++) { const p = a[i] - ma, q = b[i] - mb; sab += p * q; saa += p * p; sbb += q * q; }
+  return saa > 1e-9 && sbb > 1e-9 ? sab / Math.sqrt(saa * sbb) : null;
+}
+
+function drawCodecTimeline() {
+  const { ctx, w, h } = fitCanvas($("codecTl"));
+  ctx.clearRect(0, 0, w, h);
+  const pad = { l: 64, r: 44 }, laneH = h / LANES.length, iw = w - pad.l - pad.r, nF = CODEC_SEC * RATE;
+  const F = C.frames, i0 = F.length ? F.at(-1).i - nF + 1 : 0;
+  const X = (i) => pad.l + iw * (i - i0) / (nF - 1);
+  ctx.font = "11px system-ui, sans-serif";
+  LANES.forEach((L, k) => {
+    // 縦軸: 直近 10 秒の元と復号の値の範囲に合わせる（小さな動きも見えるように。ただし最小の幅は全体の 15%）
+    const vals = [];
+    for (const f of F) {
+      if (f.valid && f.orig) vals.push(L.get(f.orig));
+      if (f.rec) vals.push(L.get(f.rec));
+    }
+    let lo = vals.length ? Math.min(...vals) : L.lo, hi = vals.length ? Math.max(...vals) : L.hi;
+    const minSpan = 0.15 * (L.hi - L.lo);
+    if (hi - lo < minSpan) { const c = (hi + lo) / 2; lo = c - minSpan / 2; hi = c + minSpan / 2; }
+    const margin = 0.08 * (hi - lo);
+    lo -= margin; hi += margin;
+    const y0 = k * laneH, Y = (v) => y0 + laneH - 3 - (laneH - 6) * Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
+    ctx.strokeStyle = colors.line; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(pad.l, y0 + laneH - 0.5); ctx.lineTo(w - pad.r, y0 + laneH - 0.5); ctx.stroke();
+    ctx.fillStyle = colors.muted; ctx.textAlign = "right"; ctx.fillText(L.ja, pad.l - 6, y0 + laneH / 2 + 4);
+    const col = k < 3 ? colors.accent : colors.emo[[1, 3, 0, 4, 1][k - 3] ?? 1];
+    const draw = (key, dash) => {
+      ctx.strokeStyle = col; ctx.lineWidth = dash ? 1.5 : 2; ctx.setLineDash(dash ? [4, 3] : []);
+      ctx.beginPath();
+      let pen = false;
+      for (const f of F) {
+        const d = f[key];
+        if (!d || (key === "orig" && !f.valid)) { pen = false; continue; }
+        const x = X(f.i), y = Y(L.get(d));
+        if (pen) ctx.lineTo(x, y); else { ctx.moveTo(x, y); pen = true; }
+      }
+      ctx.stroke(); ctx.setLineDash([]);
+    };
+    draw("orig", false);
+    draw("rec", true);
+    const V = F.filter((f) => f.valid && f.orig);
+    const r = corr(V.map((f) => L.get(f.orig)), V.map((f) => L.get(f.rec)));
+    ctx.fillStyle = colors.ink; ctx.textAlign = "left";
+    ctx.fillText(r == null ? "–" : r.toFixed(2), w - pad.r + 6, y0 + laneH / 2 + 4);
+  });
+}
+
+function drawTokens() {
+  const { ctx, w, h } = fitCanvas($("tokCanvas"));
+  ctx.clearRect(0, 0, w, h);
+  const T = C.tokens, nT = CODEC_SEC * RATE / 2, nq = T.length ? T.at(-1).length : 0;
+  if (!nq) return;
+  const pad = { l: 64, r: 44 }, iw = w - pad.l - pad.r, cw = iw / nT, rh = h / Math.max(nq, 1);
+  const K = C.info.K;
+  ctx.font = "10px system-ui, sans-serif"; ctx.fillStyle = colors.muted; ctx.textAlign = "right";
+  for (let q = 0; q < nq; q++) ctx.fillText(`q${q + 1}`, pad.l - 6, q * rh + rh / 2 + 3);
+  const x0 = pad.l + iw - T.length * cw;
+  T.forEach((codes, j) => {
+    codes.forEach((c, q) => {
+      ctx.fillStyle = `hsl(${(c * 137.5) % 360} ${55 + (c % 3) * 12}% ${45 + ((c * 7) % K) / K * 20}%)`;
+      ctx.fillRect(x0 + j * cw, q * rh + 1, Math.max(1, cw - 0.5), rh - 2);
+    });
+  });
+}
