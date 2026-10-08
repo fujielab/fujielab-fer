@@ -41,3 +41,29 @@ def crop_chips(frame: np.ndarray, boxes, size: int = CHIP_SIZE, expand: float = 
     for i, b in enumerate(boxes):
         _, regions[i] = crop_chip(frame, b, size, expand, out=chips[i])
     return chips, regions
+
+
+def crop_chips_torch(frames, boxes, size: int = CHIP_SIZE, expand: float = EXPAND_BBOX, frame_idx=None):
+    """GPU 上のフレームからチップを切り出す（py-feat の ``extract_face_square_pad_torch`` と同じ: 反射で埋める双線形）。
+
+    frames: ``[B,C,H,W]``（uint8 でも float でも、値はそのまま）、boxes: ``[N,4]`` xyxy、frame_idx: ``[N]``（省略時は
+    0..N-1）→ (chips ``[N,C,size,size]`` float32、regions ``[N,3]`` = (origin_x, origin_y, side))。
+    動画をまとめて特徴にする（facefeat）ときに、フレームを CPU に戻さずに切り出すために使う。
+    """
+    import torch
+    import torch.nn.functional as F
+
+    _, _, H, W = frames.shape
+    boxes = boxes.to(frames.device, torch.float32)
+    N = boxes.shape[0]
+    x1, y1, x2, y2 = boxes.unbind(-1)
+    side = (torch.maximum(x2 - x1, y2 - y1) * expand).clamp(min=1.0)
+    ox, oy = (x1 + x2) / 2 - side / 2, (y1 + y2) / 2 - side / 2
+    j = (torch.arange(size, device=frames.device, dtype=torch.float32) + 0.5) / size
+    gx = ox[:, None, None] + j[None, None, :] * side[:, None, None]          # [N,1,S]
+    gy = oy[:, None, None] + j[None, :, None] * side[:, None, None]          # [N,S,1]
+    grid = torch.stack([(2 * (gx + 0.5) / W - 1).expand(N, size, size),
+                        (2 * (gy + 0.5) / H - 1).expand(N, size, size)], dim=-1)
+    idx = torch.arange(N, device=frames.device) if frame_idx is None else frame_idx.to(frames.device)
+    chips = F.grid_sample(frames[idx].float(), grid, mode="bilinear", padding_mode="reflection", align_corners=False)
+    return chips, torch.stack([ox, oy, side], dim=-1)

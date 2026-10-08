@@ -271,20 +271,29 @@ class MultitaskV28(nn.Module):
         sd = {k: v for k, v in sd.items() if not k.startswith("log_var_")}
         self.load_state_dict(sd, strict=True)
 
-    def forward(self, x, with_gaze: bool = True, with_blendshapes: bool = True, gaze_logits: bool = False):
+    def forward(self, x, with_gaze: bool = True, with_blendshapes: bool = True, gaze_logits: bool = False,
+                return_feats: bool = False):
+        """``return_feats=True`` で各頭への入力のベクトルも返す（顔の特徴抽出器の (2) 用）:
+        ``feat_c5``（backbone の最後の段の空間平均、表情・VA・視線の頭へ）・``feat_gx``（proj の空間平均、メッシュ・姿勢・
+        ブレンドシェイプの頭へ）・``feat_eye``（左右の目の ROI の特徴、視線の頭へ）。"""
         c4, c5 = self.backbone(x)
         X = self.proj(c5)
         gX = X.mean(dim=(-2, -1))
         mesh = self.lmk(gX)                              # [B,478,3]、チップ上で 0〜1
         pose = self.pose(gX)                             # [B,6]
         p_au = self.sc(self.fgg(self.afg(X)))            # [B,20]
-        unified = self.unified(c5.mean(dim=(-2, -1)), mesh)
+        c5_gap = c5.mean(dim=(-2, -1))
+        unified = self.unified(c5_gap, mesh)
         emo_logits, va = self.emotion(unified)
         out = {"au": p_au, "emotion_logits": emo_logits, "va": va, "mesh": mesh, "pose": pose}
+        if return_feats:
+            out["feat_c5"], out["feat_gx"] = c5_gap, gX
         if with_blendshapes:
             out["blendshapes"] = self.blendshape(gX, mesh)
         if with_gaze:
             eye_l, eye_r = self.gaze_eye_enc(c4, mesh)
+            if return_feats:
+                out["feat_eye"] = torch.cat([eye_l, eye_r], dim=-1)
             g = self.gaze(unified, eye_l, eye_r, pose, return_logits=gaze_logits)
             if gaze_logits:
                 out["gaze"], out["gaze_logits"] = g
