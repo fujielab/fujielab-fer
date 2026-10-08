@@ -145,27 +145,10 @@ class CodecStream:
 
     @classmethod
     def load(cls, path: str | Path, device: str | None = None, context: int = 512) -> CodecStream:
-        """train_seq.py の ``last.pt``（または run の dir）。"""
-        import torch
+        """train_seq.py の run の dir・``last.pt``、書き出した ``model.safetensors``、HF のリポジトリ（``dialogue`` を参照）。"""
+        from .dialogue import FaceTokenizer
 
-        from .seqmodels import FaceCodec
-
-        p = Path(path)
-        if p.is_dir():
-            p = p / "last.pt"
-        c = torch.load(p, map_location="cpu", weights_only=False)
-        a = c["args"]
-        if a.get("arch") != "codec":
-            raise ValueError(f"{p}: codec ではない（{a.get('arch')}）")
-        D = len(c["names"])
-        net = FaceCodec(D + 1, D, n_q=a["n_q"], K=a["K"])
-        net.load_state_dict(c["net"])
-        tag = a.get("data") or f"paraling_{a['model']}"
-        tau = float(tag.split("_rb")[1]) if "_rb" in tag else None
-        info = {"model": a["model"], "baseline_tau": tau, "n_q": a["n_q"], "K": a["K"], "names": [str(n) for n in c["names"]],
-                "path": str(p), "step": c.get("step"), "adv": a.get("adv")}
-        device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        return cls(net, info, device, context)
+        return FaceTokenizer.load(path, device).stream(context)
 
     def reset(self):
         self.buf.clear()

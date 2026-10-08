@@ -96,11 +96,16 @@ src/fujielab_fer/
 ├── crop.py         py-feat の切り出し（枠 ×1.2 → 長辺の正方形 → 256、反射で埋める）を cv2.warpAffine で
 ├── detector.py     SCRFD（insightface の buffalo_l の det_10g）を onnxruntime で（TensorRT の fp16 も）
 ├── recognizer.py   上位の API（検出 → 切り出し → 推論 → フレームの座標、追跡・平滑化）
+├── features.py     対話向けの (1) の 86 次元・正規化（assets/paraling_stats_{t,n}.json）・因果的な基準の引き算
+├── stream.py       実時間の 25 Hz の格子への合わせ込みと、トークナイザの逐次の実行
+├── seqmodels.py    時系列のモデル（因果的な TDNN・Mimi 型の codec・HuBERT 型・話者の敵）
+├── dialogue.py     動画 → 25 Hz の特徴 → トークン（extract_video・FaceTokenizer・fujielab-fer-dialogue）
 ├── demo.py         ライブデモ（OpenCV のウィンドウ）
 ├── web/            Web UI のデモ（server.py: FastAPI ＋ WebSocket、static/: index.html・app.js・style.css）
 └── bench.py        速さの計測
 tests/test_equivalence.py   py-feat 本体との一致（切り出し・推論器・CUDA Graph）
 tools/                      py-feat との比較・設定ごとの速さ・検出器の照合・追跡の係数の推定・生徒の候補の速さ（fujielab-db のベンチマークのキャッシュを使う）
+facefeat/                   対話向けの顔の特徴の抽出・学習・評価（下の「対話向けの顔の特徴」）
 distill/                    蒸留（顔の切り出し・学習・評価・学習のキュー・ログの表。下の「蒸留した軽いモデル」）
 ```
 
@@ -282,6 +287,113 @@ hf upload fujielab/<名前> <フォルダ> .
 - 顔の切り出しを並列で回すときは、同じ番号の worker が 2 つ動かないように（同じファイルに追記して索引が壊れる。今は排他のロックで防ぐ）。
   `pkill -f` で止めると、spawn した子（`multiprocessing.spawn`）が残るので、`--pidfile` のプロセスのグループごと止める。
 
+## 対話向けの顔の特徴（マルチモーダルの音声対話・VAP 用）
+
+音声対話のモデル（マルチモーダルの VAP など）に入れるための、顔の**パラ言語的な情報**（表情・頭の動き・視線）の
+時系列の特徴とトークナイザ。個人性（顔の形・その人の普段の表情）はできるだけ入れない。
+
+| 出力 | レート | 中身 |
+|---|---|---|
+| (1) 正規化した特徴 `z` | 25 Hz | 表情の対数確率 7・VA 2・AU の logit 20・ブレンドシェイプの logit 52・頭の回転 3・視線 2 の **86 次元**を、大量の対話の動画（下）の平均・標準偏差で正規化（`features.py`、係数は `assets/paraling_stats_{t,n}.json`） |
+| 基準を引いた特徴 | 25 Hz | (1) から因果的な指数移動平均（τ 秒）を引いたもの（`RunningBaseline`）。「その人の普段の顔」を消す。**個人性を消すのに一番効くのはこれ** |
+| (4b) トークン `codes` | 12.5 Hz | Mimi 型の因果的な codec（RVQ 8 段 × 256、1 段 8 bit → 8 段で 800 bps）。入力は基準（τ = 60 秒）を引いた特徴。遅れは 1 フレーム |
+| (4b) 潜在 `latent` | 12.5 Hz | 量子化した 128 次元（使った段の和）。連続値で入れたいとき |
+
+```python
+from fujielab_fer import FaceExpressionRecognizer
+from fujielab_fer.dialogue import FaceTokenizer, extract_video
+
+fer = FaceExpressionRecognizer(weights="fujielab/fujielab-fer-nano")
+tr = extract_video("talk.mp4", fer, model="n")         # 25 Hz: tr.z [T,86]・tr.valid [T]・tr.t [T]（一番大きい顔）
+tok = FaceTokenizer.load("fujielab/fujielab-fer-facecodec-n")   # 下の「モデル」（private: `hf auth login`）
+enc = tok.encode(tr.z, tr.valid)                       # enc.codes [T/2, 8]・enc.latent [T/2, 128]・enc.z（基準を引いた入力）
+rec = tok.decode(enc.codes[:, :4])                     # 段を減らして復号もできる → [T, 86]（enc.z と同じ空間）
+```
+
+```bash
+uv run fujielab-fer-dialogue talk.mp4 -o talk.npz --model n --codec fujielab/fujielab-fer-facecodec-n
+uv run fujielab-fer-dialogue pair.mp4 -o right.npz --crop 0.5,0,1,1    # 2 人が左右に並ぶ動画の右の人
+```
+
+- 実時間（カメラ）: `stream.FaceFeatureStream`（ばらつく fps の 1 枚ごとの結果 → 25 Hz の格子、基準の引き算）と
+  `tok.stream()`（2 フレームごとにトークンと復号）。オフラインの `encode` と同じトークンになる（確認済み）。
+- 土台のモデル（t = py-feat v28、n = nano）は、表情のモデルとトークナイザで合わせる（正規化の係数が違う）。
+- 画素が正方形でない動画（Seamless の V01 など）は、`extract_video` が ffprobe で縦横比を読んで直す。
+- Web UI のデモに `--codec <トークナイザ>` を付けると、元の特徴とトークンから復号した特徴を並べて表示する
+  （コードブックの段の数を切り替え）。MHHS・Tabidachi・Seamless の動画を入力にするモードもある。
+
+### モデル
+
+| 名前 | 中身 | 置き場所 |
+|---|---|---|
+| `fujielab-fer-facecodec-n` | nano を土台、τ = 60 秒、敵なし（`codec_n_rb60_adv0_v2`） | HF の `fujielab/fujielab-fer-facecodec-n`（private） |
+
+`FaceTokenizer.load` は、書き出した dir（`model.safetensors`。学習に使った正規化の係数も入っていて、同梱のものと違えば警告）・
+`facefeat/train_seq.py` の run の dir・HF のリポジトリ（`<owner>/<name>[@rev]`）を読む。
+
+### 評価（学習に使っていない話者）
+
+データ: MHHS・NoXi・Hazumi・Seamless（Tabidachi・CEJC はターンテイキングの評価に使うので入れない）。話者単位で分け、
+学習 2,760 本（205.7 時間）・検証 233 本・評価 313 本。
+
+- **情報**: 特徴から (1)（基準を引かない元の値）を線形に復元（検証で当てはめ、評価で測る）した相関（86 次元の平均）。
+  codec は自身の復号器で戻したものと入力（基準を引いた値）の相関も。
+- **個人性**: 2 秒の窓の平均と標準偏差から話者を当てる（ロジスティック回帰、話者ごとに最後のセッションで評価）。
+  MHHS 12 人（偶然 8.3 %、人数が少なくばらつく）・Seamless 97 人（偶然 1.0 %）。
+
+| 特徴 | 次元 | 線形の復元 r | 自身の復号 r | 話者 MHHS % | 話者 Seamless % |
+|---|---|---|---|---|---|
+| (1) そのまま（n） | 86 | 0.942 | – | 90.8 | 88.6 |
+| (1) 基準を引く τ = 20 秒 | 86 | 0.638 | – | 11.8 | 12.4 |
+| (1) 基準を引く τ = 60 秒 | 86 | 0.658 | – | 16.4 | 13.8 |
+| backbone の最後の段（c5、768 次元、t） | 768 | 0.842 | – | 99.8 | 96.1 |
+| (3) TDNN（τ = 60、敵 0.5） | 128 | 0.692 | – | 48.4 | 16.5 |
+| **(4b) codec（τ = 60、敵なし）** | 128 | 0.569 | **0.899** | 42.2 | 12.7 |
+| (4b) codec（τ = 60、敵 3 つを入れ替え） | 128 | 0.565 | 0.873 | 43.3 | 14.3 |
+| (4b) codec（τ = 60、敵 0.5、終盤に崩れた） | 128 | 0.540 | 0.752 | 35.5 | 10.0 |
+| (4b) codec（τ = 60、confusion 2.0） | 128 | 0.477 | 0.776 | 31.1 | 8.7 |
+| (4b) codec（τ = 60、敵なし）2 段（200 bps） | 128 | 0.520 | 0.839 | 41.1 | 12.8 |
+| (4a) HuBERT 型（t、基準なし、2 回目、因果的） | 256 | 0.797 | – | 82.4 | 79.1 |
+| (4a) HuBERT 型（n、τ = 60、1 回目、因果的） | 256 | 0.658 | – | 70.4 | 36.6 |
+
+（c5・HuBERT 型の行は V01 を直す前のデータでの値。他は直した後。HuBERT 型は時間の文脈から個人性を拾い直し、基準を引いた入力でも漏れが大きい。）
+
+分かったこと:
+
+- 個人性のほとんどは「その人の普段の顔」（ブレンドシェイプ・AU の静的な偏り）にあり、**因果的な基準の引き算**で大きく減る
+  （Seamless 88.6 → 13.8 %）。τ を短くするほど減るが、表情の「状態」の情報も減る（τ = 10〜300 秒で試し、20〜60 秒が釣り合う）。
+- backbone の特徴（(2)、c5・gX・目）は個人性が強く（96〜100 %）、そのままでは入力に向かない。
+- **話者の敵（勾配の反転）は、学習の話者では偶然まで下がるが、学習に使っていない話者にはほとんど効かない**
+  （基準を引いた後では、敵の有無で漏れが変わらない）。さらに勾配の反転は敵の損失を上限なく大きくでき、
+  終盤に崩れることがあった（敵の交差エントロピーが偶然の 7.3 → 11.3、復号の相関 0.84 → 0.75）。敵を一様分布に近づける
+  confusion の損失（`--adv-mode confusion`、下限あり）は安定するが、復号が大きく下がる。それで既定は敵なしにした。
+- 教師（t）と nano（n）の差は小さい（τ = 60 の codec の自身の復号で t 0.84・n 0.87〜0.90、漏れは同じ程度）。軽い nano を既定にした。
+
+### 学習の手順（`facefeat/`）
+
+```bash
+# 1. 動画 → 25 Hz の特徴（教師と nano の両方、頭への入力のベクトルも）。マシン・GPU ごとに 1 つ（一覧を取り合う）
+python facefeat/extract.py manifest --sources mhhs,noxi,hazumi,seamless --seamless-max-sec 360 --out <data>/seqfeat
+bash facefeat/run_extract.sh <GPU> <何本目か>
+# 2. 正規化の係数（コーパスごとの重みをそろえる）→ assets/、学習用のキャッシュ（基準を引く版も）
+python facefeat/stats.py
+python facefeat/seqdata.py build --model n --baseline 60
+# 3. 学習（silver の GPU は FCRM で予約してから）と評価
+bash facefeat/run_train.sh <GPU> codec_n_rb60 facefeat/train_seq.py --arch codec --model n --data paraling_n_rb60 --adv 0
+python facefeat/eval_round.py --feats paraling_n_rb60,enc:<runs>/codec_n_rb60 --out <data>/eval/round2.jsonl
+python facefeat/summarize_eval.py <data>/eval/round2.jsonl
+```
+
+気をつけること:
+
+- **画素が正方形でない動画**: Seamless の V01 は 2160×2160 の画素を縦横比 9:16 で表示する。縦横比を無視すると顔が
+  横に 1.78 倍伸びた画像がモデルに入る（抽出・デモの変換とも直してある）。
+- **PyTorch の `TransformerEncoderLayer` の推論の fast path** は、頭ごとの 3 次元の float のマスク（ALiBi）を正しく扱わない
+  （評価のときだけ結果が変わる）。`seqmodels.CausalTransformer` で切っている。
+- **cuDNN の TF32**: 学習した codec は畳み込みの TF32 の丸めの差を大きくし、区切り方でトークンが変わる。
+  推論（`FaceTokenizer`・`CodecStream`・評価）では切っている。
+- Pascal・Maxwell の GPU（1080 Ti・TITAN X）は torch 2.8 cu126 の別の venv で、fp32 で学習する。
+
 ## 重み・ライセンス
 
 - **表情のモデル**: HF の [`py-feat/face_multitask_v2`](https://huggingface.co/py-feat/face_multitask_v2) の
@@ -290,6 +402,8 @@ hf upload fujielab/<名前> <フォルダ> .
 - **顔の検出**: insightface の SCRFD（`buffalo_l/det_10g.onnx`）。`~/.insightface/models/buffalo_l/` に無ければ
   insightface の GitHub のリリースから取得（md5 を確認）。insightface の学習済みモデルは**非商用の研究用**。
 - **蒸留した生徒**（`fujielab/fujielab-fer-*`、private）: 教師（py-feat v28）と学習に使ったコーパス（AffectNet・Hazumi など）の条件を
+  引き継ぎ、**研究目的のみ・非商用**。
+- **顔のトークナイザ**（`fujielab-fer-facecodec-*`）: 土台のモデルと学習に使ったコーパス（MHHS・NoXi・Hazumi・Seamless）の条件を
   引き継ぎ、**研究目的のみ・非商用**。
 - **コード**: `_pyfeat_v2.py` は py-feat 2.1.3（MIT License, © 2022 Jin Hyun Cheong ほか）のモデルの定義を元にしている。
 

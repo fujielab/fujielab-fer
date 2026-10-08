@@ -7,7 +7,9 @@
 - tdnn: 現在と 1・2・4・8 フレーム先の (1) を予測（自己回帰的な予測符号化）。出力 128 次元・25 Hz
 - codec: 入力そのものを復元（12.5 Hz のトークン、RVQ。使うコードブックの数は学習中にランダム）
 どちらも、符号化の出力（codec は量子化の後）を 10 秒の窓で平均したものから話者を当てる敵を置き、勾配を反転する
-（重み ``--adv`` を最初の 2 割で 0 から上げる）。評価は検証の話者で、(1) の群ごとの復元の相関と L1。
+（重み ``--adv`` を最初の 2 割で 0 から上げる）。``--adv-mode confusion`` では反転の代わりに、敵（重みは止める）の
+出力を一様分布に近づける損失（下限 log 話者数）を符号化の側に掛ける（反転は敵の損失を上限なく大きくでき、学習の終盤に
+崩れることがあったため）。評価は検証の話者で、(1) の群ごとの復元の相関と L1。
 """
 
 from __future__ import annotations
@@ -57,6 +59,7 @@ def main():
     ap.add_argument("--win", type=int, default=250)
     ap.add_argument("--lr", type=float, default=5e-4)
     ap.add_argument("--adv", type=float, default=0.5, help="話者の敵の勾配反転の重み（0 で敵なし）")
+    ap.add_argument("--adv-mode", default="grl", choices=["grl", "confusion"], help="敵の損失の符号化の側への返し方")
     ap.add_argument("--adv-n", type=int, default=1, help="敵の数")
     ap.add_argument("--adv-reset", type=int, default=0, help="この step ごとに敵を 1 つ初期化し直す（0 = しない）")
     ap.add_argument("--adv-lr-mult", type=float, default=1.0, help="敵の学習率の倍率")
@@ -157,11 +160,19 @@ def main():
                     mod.reset_parameters()
                     for prm in mod.parameters():
                         opt.state.pop(prm, None)
-        all_logits = [m_(z, zv, lam) for m_ in advs]
+        conf = None
+        if a.adv_mode == "confusion":
+            all_logits = [m_(z, zv, 0.0) for m_ in advs]          # 敵の学習（z からは勾配を返さない）
+            if lam > 0:                                            # 符号化の側: 重みを止めた敵の出力を一様に近づける
+                conf = sum(-F.log_softmax(torch.func.functional_call(
+                    m_, {k: v.detach() for k, v in m_.named_parameters()}, (z, zv, None)).float(), -1).mean()
+                    for m_ in advs) / len(advs) - math.log(n_spk)
+        else:
+            all_logits = [m_(z, zv, lam) for m_ in advs]
         logits = all_logits[0]
         adv_loss = sum(F.cross_entropy(lg, spk) for lg in all_logits) / len(all_logits)
         adv_acc = float((logits.argmax(-1) == spk).float().mean())
-        total = loss + adv_loss
+        total = loss + adv_loss + (lam * conf if conf is not None else 0.0)
         opt.zero_grad(set_to_none=True)
         scaler.scale(total).backward()
         scaler.unscale_(opt)
@@ -170,7 +181,8 @@ def main():
         scaler.update()
         sched.step()
         step += 1
-        for k, v in {**aux, "loss": float(loss), "adv_ce": float(adv_loss), "adv_acc": adv_acc}.items():
+        extra = {"adv_conf": float(conf)} if conf is not None else {}
+        for k, v in {**aux, "loss": float(loss), "adv_ce": float(adv_loss), "adv_acc": adv_acc, **extra}.items():
             run_aux[k] = run_aux.get(k, 0.0) + v
         if step % 200 == 0:
             print(f"step {step} " + " ".join(f"{k} {v / 200:.4f}" for k, v in run_aux.items())

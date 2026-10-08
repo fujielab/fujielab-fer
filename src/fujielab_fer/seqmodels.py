@@ -65,7 +65,8 @@ class GradReverse(torch.autograd.Function):
 
 
 class SpeakerAdversary(nn.Module):
-    """[B,T,D]（valid [B,T]）→ 窓の平均 → 話者の logit。``lam`` > 0 なら勾配を反転して符号化の側へ返す。"""
+    """[B,T,D]（valid [B,T]）→ 窓の平均 → 話者の logit。``lam`` > 0 なら勾配を反転して符号化の側へ返す、0 なら返さない、
+    None ならそのまま返す（confusion の損失用）。"""
 
     def __init__(self, d, n_spk, hidden=512):
         super().__init__()
@@ -73,7 +74,8 @@ class SpeakerAdversary(nn.Module):
                                  nn.Linear(hidden, n_spk))
 
     def forward(self, z, valid, lam=1.0):
-        z = GradReverse.apply(z, lam) if lam > 0 else z.detach()
+        if lam is not None:
+            z = GradReverse.apply(z, lam) if lam > 0 else z.detach()
         w = valid.float().unsqueeze(-1)
         n = w.sum(1).clamp_min(1.0)
         mu = (z * w).sum(1) / n

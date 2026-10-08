@@ -27,6 +27,7 @@ web = ["fastapi>=0.110", "uvicorn[standard]>=0.29"]
 fujielab-fer-demo = "fujielab_fer.demo:main"
 fujielab-fer-bench = "fujielab_fer.bench:main"
 fujielab-fer-web = "fujielab_fer.web.server:main"
+fujielab-fer-dialogue = "fujielab_fer.dialogue:main"
 
 [dependency-groups]
 dev = [

@@ -92,7 +92,7 @@ def create_app(fer, workers: int = 2, codec=None, samples=None):
 
         ci = codec.info
         info["codec"] = {"model": ci["model"], "n_q": ci["n_q"], "K": ci["K"], "baseline_tau": ci["baseline_tau"],
-                         "step": ci["step"], "adv": ci["adv"], "name": Path(ci["path"]).parent.name,
+                         "step": ci["step"], "adv": ci["adv"], "name": ci.get("name") or Path(ci["path"]).parent.name,
                          "blendshapes": list(BLENDSHAPE_NAMES)}
 
     @app.get("/")
