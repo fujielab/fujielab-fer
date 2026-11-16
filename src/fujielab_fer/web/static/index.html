@@ -37,6 +37,14 @@
       </div>
     </div>
 
+    <div class="card">
+      <div class="card-head">
+        <h2>表情の推移 <span class="muted">直近 20 秒</span></h2>
+        <div class="legend" id="legend"></div>
+      </div>
+      <canvas id="tlCanvas" class="timeline"></canvas>
+    </div>
+
     <div class="controls">
       <button id="startBtn" class="primary">開始</button>
       <label title="カメラか、研究室のコーパスの対話の動画（サーバーが変換したものを繰り返し再生）">入力
@@ -55,7 +63,12 @@
       <label class="chk"><input id="showMesh" type="checkbox" checked>メッシュ</label>
       <label class="chk"><input id="showGaze" type="checkbox" checked>視線</label>
       <button id="recBtn" class="ghost" title="結果を JSONL で保存">● 記録</button>
+      <span class="fs-ctl" title="字・図の大きさ（スクリーンに映すときは大きく）">字
+        <button id="fsDown" class="ghost small" aria-label="字を小さく">−</button><button id="fsUp" class="ghost small"
+          aria-label="字を大きく">＋</button></span>
     </div>
+
+    <div class="timings" id="timings"></div>
 
     <div class="card codec" id="codecCard" hidden>
       <div class="codec-head">
@@ -90,38 +103,32 @@
       <div class="bars" id="emoBars"></div>
     </div>
 
-    <div class="card two">
-      <div>
+    <div class="card va-card">
+      <div class="va-col">
         <h2>Valence・Arousal</h2>
         <canvas id="vaCanvas" class="va"></canvas>
         <div class="va-num"><span>V <b id="vNum">–</b></span><span>A <b id="aNum">–</b></span></div>
       </div>
-      <div>
+      <div class="pose-col">
         <h2>頭部姿勢・視線</h2>
         <dl class="pose">
-          <dt>顔の向き 上下</dt><dd id="pPitch">–</dd>
-          <dt>顔の向き 左右</dt><dd id="pYaw">–</dd>
-          <dt>顔の傾き</dt><dd id="pRoll">–</dd>
+          <dt>顔 上下</dt><dd id="pPitch">–</dd>
+          <dt>顔 左右</dt><dd id="pYaw">–</dd>
+          <dt>顔 傾き</dt><dd id="pRoll">–</dd>
           <dt>視線 上下</dt><dd id="gPitch">–</dd>
           <dt>視線 左右</dt><dd id="gYaw">–</dd>
         </dl>
+        <p class="note">左右は本人から見た向き</p>
       </div>
     </div>
 
-    <div class="card">
-      <h2>表情の推移 <span class="muted">直近 20 秒</span></h2>
-      <canvas id="tlCanvas" class="timeline"></canvas>
-      <div class="legend" id="legend"></div>
-    </div>
-
-    <div class="card">
-      <h2>Action Unit <span class="muted">有無の確率（0.5 以上を強調）</span></h2>
-      <div class="aus" id="auList"></div>
-    </div>
-
-    <div class="card timings">
-      <h2>処理時間 <span class="muted">ms（サーバー側）</span></h2>
-      <div id="timings" class="tgrid"></div>
+    <div class="card wide au-card">
+      <h2>顔の動き（Action Unit） <span class="muted">確率 0.5 以上の動きを矢印と名前で示す</span></h2>
+      <canvas id="auCanvas" class="auface"></canvas>
+      <details class="au-nums">
+        <summary>AU の番号と確率</summary>
+        <div class="aus" id="auList"></div>
+      </details>
     </div>
   </aside>
 </main>

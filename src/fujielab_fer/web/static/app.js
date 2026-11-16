@@ -18,7 +18,22 @@ const AU_DESC = {
   AU17: "下唇を押し上げる", AU20: "唇を横に引く", AU23: "唇を緊張させる", AU24: "唇を押し付ける",
   AU25: "唇を開く", AU26: "顎を下げる", AU28: "唇を吸い込む", AU43: "目を閉じる",
 };
+// 顔の線画に添える名前（短く）と、置く側（画面の左 = -1、右 = 1）
+const AU_SHORT = {
+  AU01: "眉の内側を上げる", AU02: "眉の外側を上げる", AU04: "眉をひそめる", AU05: "目を見開く",
+  AU06: "頬を上げる", AU07: "目を細める", AU09: "鼻にしわを寄せる", AU10: "上唇を上げる",
+  AU11: "ほうれい線を深める", AU12: "口角を上げる", AU14: "えくぼ", AU15: "口角を下げる",
+  AU17: "下唇を押し上げる", AU20: "唇を横に引く", AU23: "唇を引き締める", AU24: "唇を押し付ける",
+  AU25: "唇を開く", AU26: "あごを下げる", AU28: "唇を巻き込む", AU43: "目を閉じる",
+};
+const AU_SIDE = {
+  AU01: -1, AU02: 1, AU04: -1, AU05: 1, AU06: 1, AU07: -1, AU09: -1, AU10: 1, AU11: -1, AU12: 1,
+  AU14: -1, AU15: -1, AU17: 1, AU20: 1, AU23: -1, AU24: 1, AU25: -1, AU26: 1, AU28: -1, AU43: -1,
+};
 const HISTORY_SEC = 20;
+const FONT = `system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif`;
+// 図の字・線の太さは CSS の rem（画面の大きさと「字 −＋」で変わる）に合わせる
+const rem = () => parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
 const VA_TRAIL_SEC = 3;
 
 const $ = (id) => document.getElementById(id);
@@ -27,7 +42,7 @@ const grab = document.createElement("canvas"), gctx = grab.getContext("2d");
 
 const S = {
   ws: null, stream: null, running: false, inflight: null, nextId: 1, latest: null, info: null,
-  selected: null, history: [], fpsT: [], rttEma: null, recording: null, aus: [],
+  selected: null, history: [], fpsT: [], rttEma: null, recording: null, aus: [], au: null,
 };
 
 // ---------------------------------------------------------------- 色（CSS の変数から）
@@ -36,10 +51,22 @@ function readColors() {
   const cs = getComputedStyle(document.documentElement);
   const v = (n) => cs.getPropertyValue(n).trim();
   colors = { ink: v("--ink"), panel: v("--panel"), muted: v("--muted"), line: v("--line"), track: v("--track"), accent: v("--accent"),
-    emo: EMO.map((e) => v(`--emo-${e.key}`)) };
+    au: v("--au"), lip: v("--lip"), emo: EMO.map((e) => v(`--emo-${e.key}`)) };
 }
 readColors();
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { readColors(); drawPanels(); });
+
+// 字・図の大きさの倍率（「字 −＋」。ブラウザに覚えさせる）
+const FS_STEPS = [0.8, 0.9, 1, 1.12, 1.25, 1.4, 1.6];
+let fsIdx = 2;
+try { const v = +localStorage.getItem("fer.fs"); if (FS_STEPS.includes(v)) fsIdx = FS_STEPS.indexOf(v); } catch (e) { /* 無くてよい */ }
+function setFs(i) {
+  fsIdx = Math.max(0, Math.min(FS_STEPS.length - 1, i));
+  document.documentElement.style.setProperty("--fs", FS_STEPS[fsIdx]);
+  try { localStorage.setItem("fer.fs", FS_STEPS[fsIdx]); } catch (e) { /* 無くてよい */ }
+  requestAnimationFrame(() => { drawPanels(); drawCodec(); });
+}
+document.documentElement.style.setProperty("--fs", FS_STEPS[fsIdx]);
 
 // ---------------------------------------------------------------- パネルの骨組み
 function buildPanel(aus) {
@@ -257,6 +284,7 @@ function signedDeg(r, pos, neg) {
 }
 
 function updatePanel(f, timings) {
+  S.au = f ? f.au : null;
   if (!f) {
     $("labelJa").textContent = "–";
     $("labelJa").style.color = "";
@@ -283,16 +311,16 @@ function updatePanel(f, timings) {
     $("aNum").textContent = f.va[1].toFixed(2);
     // pose = (pitch 上が正, roll, yaw 本人の右が正)。鏡像の表示では本人の右 = 画面の右
     $("pPitch").textContent = signedDeg(f.pose[0], "上", "下");
-    $("pYaw").textContent = signedDeg(f.pose[2], "本人の右", "本人の左");
+    $("pYaw").textContent = signedDeg(f.pose[2], "右", "左");
     $("pRoll").textContent = deg(f.pose[1]);
     $("gPitch").textContent = signedDeg(f.gaze[0], "上", "下");
-    $("gYaw").textContent = signedDeg(f.gaze[1], "本人の右", "本人の左");
+    $("gYaw").textContent = signedDeg(f.gaze[1], "右", "左");
   }
   if (timings) {
     const names = { decode: "JPEG", detect: "検出", crop: "切り出し", model: "表情", codec: "符号化", server: "合計" };
-    $("timings").innerHTML = Object.entries(names).filter(([k]) => k in timings)
-      .map(([k, n]) => `<div>${n}<b>${timings[k].toFixed(1)}</b></div>`).join("")
-      + `<div>往復<b>${S.rttEma == null ? "–" : S.rttEma.toFixed(0)}</b></div>`;
+    $("timings").innerHTML = "処理時間 ms" + Object.entries(names).filter(([k]) => k in timings)
+      .map(([k, n]) => `<span>${n}<b>${timings[k].toFixed(1)}</b></span>`).join("")
+      + `<span>往復<b>${S.rttEma == null ? "–" : S.rttEma.toFixed(0)}</b></span>`;
   }
   drawPanels();
 }
@@ -307,24 +335,25 @@ function fitCanvas(c) {
   return { ctx, w: r.width, h: r.height };
 }
 
-function drawPanels() { drawVA(); drawTimeline(); }
+function drawPanels() { drawVA(); drawTimeline(); drawAUFace(); }
 
 function drawVA() {
   const { ctx, w, h } = fitCanvas($("vaCanvas"));
-  const cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 - 16;
+  const r = rem(), fs = 0.82 * r;
+  const cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 - fs * 1.3;
   ctx.clearRect(0, 0, w, h);
-  ctx.strokeStyle = colors.line; ctx.lineWidth = 1;
+  ctx.strokeStyle = colors.line; ctx.lineWidth = Math.max(1, 0.1 * r);
   ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy); ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R); ctx.stroke();
-  ctx.fillStyle = colors.muted; ctx.font = "11px system-ui, sans-serif"; ctx.textAlign = "center";
-  ctx.fillText("覚醒", cx, cy - R - 4); ctx.fillText("沈静", cx, cy + R + 12);
-  ctx.textAlign = "right"; ctx.fillText("不快", cx - R + 22, cy - 4);
-  ctx.textAlign = "left"; ctx.fillText("快", cx + R - 14, cy - 4);
+  ctx.fillStyle = colors.muted; ctx.font = `${fs}px ${FONT}`; ctx.textAlign = "center";
+  ctx.fillText("覚醒", cx, cy - R - fs * 0.3); ctx.fillText("沈静", cx, cy + R + fs * 1.05);
+  ctx.textAlign = "left"; ctx.fillText("不快", cx - R + fs * 0.2, cy - fs * 0.35);
+  ctx.textAlign = "right"; ctx.fillText("快", cx + R - fs * 0.2, cy - fs * 0.35);
   const now = performance.now() / 1000;
   const pts = S.history.filter((p) => now - p.t <= VA_TRAIL_SEC);
   const P = (va) => [cx + va[0] * R, cy - va[1] * R];
   if (pts.length > 1) {
-    ctx.lineWidth = 2;
+    ctx.lineWidth = Math.max(2, 0.25 * r); ctx.lineCap = "round";
     for (let i = 1; i < pts.length; i++) {
       const a = P(pts[i - 1].va), b = P(pts[i].va);
       ctx.strokeStyle = colors.accent;
@@ -337,29 +366,30 @@ function drawVA() {
   if (last) {
     const [x, y] = P(last.va);
     ctx.fillStyle = colors.accent;
-    ctx.beginPath(); ctx.arc(x, y, 6, 0, 2 * Math.PI); ctx.fill();
+    ctx.beginPath(); ctx.arc(x, y, 0.55 * r, 0, 2 * Math.PI); ctx.fill();
   }
 }
 
 function drawTimeline() {
   const { ctx, w, h } = fitCanvas($("tlCanvas"));
   ctx.clearRect(0, 0, w, h);
-  const pad = { l: 30, r: 10, t: 8, b: 16 };
+  const r = rem(), fs = 0.78 * r;
+  const pad = { l: 3.2 * fs, r: 1.2 * fs, t: 0.6 * fs, b: 1.9 * fs };
   const iw = w - pad.l - pad.r, ih = h - pad.t - pad.b;
-  ctx.strokeStyle = colors.line; ctx.lineWidth = 1; ctx.fillStyle = colors.muted;
-  ctx.font = "10px system-ui, sans-serif"; ctx.textAlign = "right";
+  ctx.strokeStyle = colors.line; ctx.lineWidth = Math.max(1, 0.08 * r); ctx.fillStyle = colors.muted;
+  ctx.font = `${fs}px ${FONT}`; ctx.textAlign = "right";
   [0, 0.5, 1].forEach((v) => {
     const y = pad.t + ih * (1 - v);
     ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
-    ctx.fillText(`${v * 100}%`, pad.l - 4, y + 3);
+    ctx.fillText(`${v * 100}%`, pad.l - fs * 0.3, y + fs * 0.35);
   });
   ctx.textAlign = "center";
-  for (let s = 0; s <= HISTORY_SEC; s += 5) ctx.fillText(s ? `-${s}s` : "今", pad.l + iw * (1 - s / HISTORY_SEC), h - 3);
+  for (let s = 0; s <= HISTORY_SEC; s += 5) ctx.fillText(s ? `-${s}s` : "今", pad.l + iw * (1 - s / HISTORY_SEC), h - fs * 0.2);
   const now = performance.now() / 1000;
   const H = S.history;
   if (H.length < 2) return;
   const X = (t) => pad.l + iw * (1 - (now - t) / HISTORY_SEC);
-  ctx.lineWidth = 1.8; ctx.lineJoin = "round";
+  ctx.lineWidth = Math.max(2, 0.2 * r); ctx.lineJoin = "round";
   EMO.forEach((_, k) => {
     ctx.strokeStyle = colors.emo[k];
     ctx.beginPath();
@@ -369,6 +399,217 @@ function drawTimeline() {
     });
     ctx.stroke();
   });
+}
+
+// ---------------------------------------------------------------- AU の顔の線画
+// AU の確率で正面の顔の部品を動かし、0.5 以上の AU には動きの向きの矢印と名前を添える。
+// 顔の座標: 幅 ±100（耳まで ±120）、上が負、目は y = -32、口は y = 64、あごは y = 142（+ AU26 で下がる）
+const AU_ON = 0.5;
+const auAmt = (p) => Math.max(0, Math.min(1, (p - 0.2) / 0.6));   // 低い確率の揺れでは動かさない
+
+function drawAUFace() {
+  const { ctx, w, h } = fitCanvas($("auCanvas"));
+  ctx.clearRect(0, 0, w, h);
+  const r = rem();
+  const P = {};
+  S.aus.forEach((n, i) => { P[n] = S.au ? S.au[i] ?? 0 : 0; });
+  const A = (n) => auAmt(P[n] ?? 0);
+  const s = Math.min((w * 0.5) / 250, (h - 0.4 * r) / 325);
+  const cx = w / 2, cy = h / 2 - 6 * s;
+  const LW = Math.max(2, 0.16 * r) / s;          // 輪郭の線（画面で 2 px 以上）
+
+  // 部品の形（矢印の位置にも使う）
+  const j = 20 * A("AU26");
+  const inY = -62 - 14 * A("AU01") + 9 * A("AU04"), outY = -60 - 12 * A("AU02") + 4 * A("AU04");
+  const inX = 18 - 6 * A("AU04");
+  const ey = -32, ew = 23;
+  const eyeUp = 13 * (1 + 0.55 * A("AU05") - 0.4 * A("AU07") - 0.25 * A("AU06")) * (1 - A("AU43"));
+  const eyeLo = 8 * (1 - 0.45 * A("AU07") - 0.4 * A("AU06")) * (1 - A("AU43"));
+  const nUp = 4 * A("AU09") + 2 * A("AU10");
+  const mcx = 31 + 8 * A("AU12") + 11 * A("AU20") - 4 * A("AU14") - 6 * A("AU23") - 4 * A("AU24") - 5 * A("AU28") - 5 * A("AU26");
+  const mcy = 64 - 10 * A("AU12") + 9 * A("AU15") + 2 * A("AU20") + 2 * A("AU17");
+  const gap = 5 * A("AU25") + 22 * A("AU26");
+  const thin = Math.max(0.5 * A("AU23"), 0.6 * A("AU24"), 0.9 * A("AU28"));
+  const tu = 8 * (1 - thin), tl = 10 * (1 - thin);
+  const uy = 64 - 0.3 * gap - 5 * A("AU10"), ly = 64 + 0.7 * gap - 4 * A("AU17");
+  const q = (y) => 2 * y - mcy;                   // 口角を通り、中央（x = 0）で y を通る 2 次曲線の制御点
+
+  ctx.save();
+  ctx.translate(cx, cy); ctx.scale(s, s);
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  ctx.strokeStyle = colors.ink; ctx.lineWidth = LW;
+  const line = (pts, alpha = 1, lw = LW) => {     // pts: [x0, y0, "q", cx, cy, x1, y1, ...] の簡単な折れ線・曲線
+    if (alpha <= 0.02) return;
+    ctx.save(); ctx.globalAlpha = alpha; ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(pts[0], pts[1]);
+    for (let i = 2; i < pts.length;) {
+      if (pts[i] === "q") { ctx.quadraticCurveTo(pts[i + 1], pts[i + 2], pts[i + 3], pts[i + 4]); i += 5; }
+      else { ctx.lineTo(pts[i], pts[i + 1]); i += 2; }
+    }
+    ctx.stroke(); ctx.restore();
+  };
+
+  // 輪郭と耳
+  ctx.beginPath();
+  ctx.moveTo(-98, -30);
+  ctx.bezierCurveTo(-98, -175, 98, -175, 98, -30);
+  ctx.bezierCurveTo(98, 45, 70, 135 + j, 0, 142 + j);
+  ctx.bezierCurveTo(-70, 135 + j, -98, 45, -98, -30);
+  ctx.fillStyle = colors.panel; ctx.fill(); ctx.stroke();
+  for (const sd of [-1, 1]) {
+    ctx.beginPath(); ctx.moveTo(sd * 98, -38); ctx.bezierCurveTo(sd * 120, -48, sd * 122, 14, sd * 97, 18); ctx.stroke();
+  }
+  // 額のしわ（AU1・2）と眉間のしわ（AU4）
+  const fw = Math.max(A("AU01"), A("AU02"));
+  for (const [yy, hw] of [[-98, 44], [-110, 38], [-122, 30]]) line([-hw, yy, "q", -hw / 2, yy - 5, 0, yy, "q", hw / 2, yy + 5, hw, yy], fw, LW * 0.8);
+  for (const sd of [-1, 1]) line([sd * 7, -76, sd * 5, -60], A("AU04"), LW * 0.8);
+
+  for (const sd of [-1, 1]) {
+    // 眉（内側は AU1 で上がり AU4 で下がって寄る、外側は AU2 で上がる）
+    line([sd * inX, inY, "q", sd * 46, (inY + outY) / 2 - 12 - 6 * A("AU02") + 6 * A("AU04"), sd * 74, outY], 1, LW * 2.2);
+    // 目（上まぶたは AU5 で上がり AU7・6 で下がる、AU43 で閉じる）
+    const ex = sd * 45;
+    if (eyeUp + eyeLo < 2.5) {
+      line([ex - ew, ey, "q", ex, ey + 8, ex + ew, ey], 1, LW * 1.3);
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(ex - ew, ey); ctx.quadraticCurveTo(ex, ey - 2 * eyeUp, ex + ew, ey); ctx.quadraticCurveTo(ex, ey + 2 * eyeLo, ex - ew, ey);
+      ctx.closePath();
+      ctx.save(); ctx.clip();
+      ctx.fillStyle = colors.ink; ctx.beginPath(); ctx.arc(ex, ey + 1, 8.5, 0, 2 * Math.PI); ctx.fill();
+      ctx.fillStyle = colors.panel; ctx.beginPath(); ctx.arc(ex + 3, ey - 2, 2.2, 0, 2 * Math.PI); ctx.fill();
+      ctx.restore();
+      line([ex - ew, ey, "q", ex, ey - 2 * eyeUp, ex + ew, ey], 1, LW * 1.3);
+      line([ex - ew, ey, "q", ex, ey + 2 * eyeLo, ex + ew, ey], 1, LW * 0.8);
+    }
+    // 目尻のしわと頬の盛り上がり（AU6）
+    for (const k of [-1, 0, 1]) line([sd * 72, ey + 6 * k, sd * 85, ey + 12 * k], A("AU06"), LW * 0.8);
+    line([sd * 28, ey + 20, "q", sd * 48, ey + 12 - 8 * A("AU06"), sd * 70, ey + 18], A("AU06"), LW * 0.8);
+    // 鼻筋と小鼻（AU9・10 で上がる）
+    line([sd * 9, -24, "q", sd * 11, -5, sd * 15, 6 - nUp], 0.45);
+    ctx.beginPath(); ctx.moveTo(sd * 15, 5 - nUp);
+    ctx.bezierCurveTo(sd * 27, 7 - nUp, sd * 27, 21 - nUp, sd * 11, 21 - nUp); ctx.stroke();
+    // ほうれい線（AU11 で深く、AU12・10・9・6 でも出る）
+    const fold = Math.max(A("AU11"), 0.7 * A("AU12"), 0.6 * A("AU10"), 0.5 * A("AU09"), 0.4 * A("AU06"));
+    line([sd * 22, 13 - nUp, "q", sd * (40 + 6 * A("AU12")), 30, sd * (36 + 10 * A("AU12") + 6 * A("AU20")), 62 - 4 * A("AU12")],
+      0.18 + 0.82 * fold, LW * (0.8 + 0.5 * fold));
+    // えくぼ（AU14）
+    line([sd * (mcx + 5), mcy - 6, "q", sd * (mcx + 10), mcy, sd * (mcx + 5), mcy + 6], A("AU14"), LW * 0.9);
+  }
+  line([-10, 21 - nUp, "q", 0, 27 - nUp, 10, 21 - nUp], 1);
+  for (let k = 0; k < 3; k++) line([-9, -22 + 6 * k, "q", 0, -25 + 6 * k, 9, -22 + 6 * k], A("AU09"), LW * 0.8);   // 鼻のしわ（AU9）
+
+  // 口: 開き（AU25・26）→ 上唇（AU10 で上がる）→ 下唇（AU17 で押し上がる）。AU23・24・28 で唇が薄くなる
+  if (ly - uy > 1) {
+    ctx.beginPath(); ctx.moveTo(-mcx, mcy); ctx.quadraticCurveTo(0, q(uy), mcx, mcy); ctx.quadraticCurveTo(0, q(ly), -mcx, mcy);
+    ctx.fillStyle = colors.ink; ctx.globalAlpha = 0.8; ctx.fill(); ctx.globalAlpha = 1;
+  }
+  ctx.fillStyle = colors.lip;
+  ctx.beginPath();
+  ctx.moveTo(-mcx, mcy);
+  ctx.quadraticCurveTo(-mcx * 0.45, uy - tu - 1, -7, uy - tu);
+  ctx.quadraticCurveTo(0, uy - tu + 5, 7, uy - tu);
+  ctx.quadraticCurveTo(mcx * 0.45, uy - tu - 1, mcx, mcy);
+  ctx.quadraticCurveTo(0, q(uy), -mcx, mcy);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-mcx, mcy); ctx.quadraticCurveTo(0, q(ly), mcx, mcy); ctx.quadraticCurveTo(0, q(ly + tl), -mcx, mcy);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  // あご: 下唇の下の溝、梅干しじわ（AU17）
+  const chin = 92 + 0.7 * gap;
+  line([-16, chin, "q", 0, chin + 6 - 4 * A("AU17"), 16, chin], 0.35);
+  for (const x0 of [-14, -4, 6]) line([x0, 110 + j, "q", x0 + 4, 105 + j, x0 + 8, 110 + j], A("AU17"), LW * 0.8);
+
+  // 矢印: [AU, [x0, y0, x1, y1] ...]（左右対称のものは画面の右側の座標で書き、左にも描く）
+  const BOTH = 1, CENTER = 0;
+  const arrows = [
+    ["AU01", BOTH, [inX + 2, inY - 6, inX + 2, inY - 22]],
+    ["AU02", BOTH, [74, outY - 6, 76, outY - 22]],
+    ["AU04", BOTH, [32, inY - 20, inX + 2, inY - 7]],
+    ["AU05", BOTH, [72, ey - 2, 72, ey - 17]],
+    ["AU43", BOTH, [72, ey - 17, 72, ey - 2]],
+    ["AU07", BOTH, [45, ey + eyeLo + 14, 45, ey + eyeLo + 4]],
+    ["AU06", BOTH, [62, ey + 36, 62, ey + 21]],
+    ["AU09", BOTH, [26, -12, 15, -25]],
+    ["AU10", BOTH, [16, uy - tu - 3, 16, uy - tu - 15]],
+    ["AU11", BOTH, [42, 40, 54, 33]],
+    ["AU12", BOTH, [mcx + 4, mcy - 2, mcx + 15, mcy - 13]],
+    ["AU14", BOTH, [mcx + 20, mcy, mcx + 10, mcy]],
+    ["AU15", BOTH, [mcx + 4, mcy + 3, mcx + 9, mcy + 15]],
+    ["AU20", BOTH, [mcx + 4, mcy + 1, mcx + 19, mcy + 3]],
+    ["AU23", BOTH, [20, uy - tu - 13, 20, uy - tu - 2], [20, ly + tl + 13, 20, ly + tl + 2]],
+    ["AU28", BOTH, [9, uy - tu - 12, 9, uy - 1], [9, ly + tl + 12, 9, ly + 1]],
+    ["AU24", CENTER, [0, uy - tu - 14, 0, uy - tu - 2], [0, ly + tl + 14, 0, ly + tl + 2]],
+    ["AU25", CENTER, [0, ly + tl + 3, 0, ly + tl + 15]],
+    ["AU17", BOTH, [22, 126 + j, 22, 110 + j]],
+    ["AU26", BOTH, [56, 84 + 0.3 * j, 56, 102 + j]],
+  ];
+  const labels = [];
+  ctx.strokeStyle = colors.au; ctx.fillStyle = colors.au;
+  for (const [au, kind, ...segs] of arrows) {
+    if (!(au in P) || P[au] < AU_ON) continue;
+    const side = AU_SIDE[au] || 1;
+    for (const [x0, y0, x1, y1] of segs) {
+      for (const sd of kind === BOTH ? [-1, 1] : [1]) arrowU(ctx, sd * x0, y0, sd * x1, y1, LW * 1.4, 7);
+    }
+    const [x0, y0, x1, y1] = segs[0];
+    const ax = (kind === BOTH ? side : 1) * (x0 + x1) / 2, ay = (y0 + y1) / 2;
+    labels.push({ au, side, ax: cx + ax * s, ay: cy + ay * s, p: P[au] });
+  }
+  ctx.restore();
+
+  // 名前: 左右の欄に、矢印の高さに近い順で重ならないように並べ、細い線で矢印とつなぐ
+  const fs = 1.0 * r, lh = fs * 1.35;
+  ctx.font = `700 ${fs}px ${FONT}`; ctx.textBaseline = "middle";
+  const colW = Math.max(4 * fs, cx - 124 * s - 0.8 * r);
+  for (const side of [-1, 1]) {
+    const L = labels.filter((l) => l.side === side).sort((a, b) => a.ay - b.ay);
+    for (const l of L) {
+      l.lines = wrapText(ctx, AU_SHORT[l.au] || l.au, colW);
+      l.h = lh * l.lines.length;
+    }
+    let y = 0;
+    for (const l of L) { l.y = Math.max(l.ay - l.h / 2, y); y = l.y + l.h + 0.15 * r; }
+    const over = y - h;                            // 下にはみ出したら全体を上げる
+    if (over > 0) { let top = 0; for (const l of L) { l.y = Math.max(top, l.y - over); top = l.y + l.h + 0.15 * r; } }
+    const tx = side < 0 ? cx - 124 * s - 0.6 * r : cx + 124 * s + 0.6 * r;
+    for (const l of L) {
+      const my = l.y + l.h / 2;
+      ctx.strokeStyle = colors.au; ctx.lineWidth = Math.max(1, 0.08 * r); ctx.globalAlpha = 0.6;
+      ctx.beginPath(); ctx.moveTo(tx - side * 0.3 * r, my); ctx.lineTo(l.ax, l.ay); ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = colors.ink; ctx.textAlign = side < 0 ? "right" : "left";
+      l.lines.forEach((t, i) => ctx.fillText(t, tx, l.y + lh * (i + 0.5)));
+    }
+  }
+  ctx.textBaseline = "alphabetic";
+  if (!S.au) {
+    ctx.fillStyle = colors.muted; ctx.font = `${0.9 * r}px ${FONT}`; ctx.textAlign = "center";
+    ctx.fillText("顔が見つかると動きます", cx, h - 0.4 * r);
+  } else if (!labels.length) {
+    ctx.fillStyle = colors.muted; ctx.font = `${0.9 * r}px ${FONT}`; ctx.textAlign = "center";
+    ctx.fillText("目立った動きなし", cx, h - 0.4 * r);
+  }
+}
+
+function arrowU(ctx, x0, y0, x1, y1, lw, hl) {
+  const a = Math.atan2(y1 - y0, x1 - x0);
+  ctx.lineWidth = lw;
+  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1 - 0.6 * hl * Math.cos(a), y1 - 0.6 * hl * Math.sin(a)); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x1, y1);
+  ctx.lineTo(x1 - hl * Math.cos(a - 0.5), y1 - hl * Math.sin(a - 0.5));
+  ctx.lineTo(x1 - hl * Math.cos(a + 0.5), y1 - hl * Math.sin(a + 0.5));
+  ctx.closePath(); ctx.fill();
+}
+
+// 幅に収まらなければ文字の切れ目で折り返す（日本語なので文字単位）
+function wrapText(ctx, text, maxW) {
+  const out = [];
+  let cur = "";
+  for (const ch of text) {
+    if (cur && ctx.measureText(cur + ch).width > maxW) { out.push(cur); cur = ch; } else cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
 }
 
 // ---------------------------------------------------------------- 映像の上の描画
@@ -400,7 +641,7 @@ function render() {
       ctx.fillStyle = "rgba(120, 255, 190, 0.75)";
       for (let i = 0; i < f.mesh.length; i += 2) ctx.fillRect(X(f.mesh[i]) - 0.8, Y(f.mesh[i + 1]) - 0.8, 1.6, 1.6);
     }
-    ctx.strokeStyle = col; ctx.lineWidth = sel ? 3 : 1.5;
+    ctx.strokeStyle = col; ctx.lineWidth = sel ? 4 : 2;
     ctx.setLineDash(f.detected ? [] : [6, 4]);
     roundRect(ctx, x1, y1, x2 - x1, y2 - y1, 8); ctx.stroke();
     ctx.setLineDash([]);
@@ -414,11 +655,12 @@ function render() {
       arrow(ctx, nx, ny, nx + dx, ny + dy, "#ff9f1c");
     }
     const label = `${EMO[top].ja} ${(100 * f.emotion[top]).toFixed(0)}%`;
-    ctx.font = "600 14px system-ui, sans-serif";
-    const tw = ctx.measureText(label).width + 12;
-    const ly = Math.max(0, y1 - 24);
-    ctx.fillStyle = col; roundRect(ctx, x1, ly, tw, 22, 6); ctx.fill();
-    ctx.fillStyle = "#fff"; ctx.textAlign = "left"; ctx.fillText(label, x1 + 6, ly + 16);
+    const fs = rem();
+    ctx.font = `700 ${fs}px ${FONT}`;
+    const tw = ctx.measureText(label).width + fs * 0.8, th = fs * 1.55;
+    const ly = Math.max(0, y1 - th - 2);
+    ctx.fillStyle = col; roundRect(ctx, x1, ly, tw, th, fs * 0.4); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.textAlign = "left"; ctx.fillText(label, x1 + fs * 0.4, ly + th * 0.72);
   }
 }
 requestAnimationFrame(render);
@@ -479,8 +721,9 @@ function stop() {
   S.running = false;
   stopCamera();
   if (S.ws) S.ws.close();
-  S.ws = null; S.inflight = null; S.latest = null;
+  S.ws = null; S.inflight = null; S.latest = null; S.au = null;
   setConn("未接続", "off");
+  drawPanels();
   $("placeholder").hidden = false;
   $("startBtn").textContent = "開始";
   $("startBtn").classList.add("primary");
@@ -504,6 +747,15 @@ $("srcSel").onchange = async () => {
 };
 $("audio").onchange = () => { video.muted = !$("audio").checked; };
 $("mirror").onchange = () => video.classList.toggle("mirror", $("mirror").checked);
+$("fsDown").onclick = () => setFs(fsIdx - 1);
+$("fsUp").onclick = () => setFs(fsIdx + 1);
+// 映像の枠を映像の縦横比に合わせる（黒い帯を出さずに 1 画面に収める）
+function fitAspect() {
+  if (video.videoWidth && video.videoHeight)
+    document.documentElement.style.setProperty("--ar", (video.videoWidth / video.videoHeight).toFixed(4));
+}
+video.addEventListener("loadedmetadata", fitAspect);
+video.addEventListener("resize", fitAspect);
 $("detInt").onchange = sendConfig;
 $("smooth").oninput = sendConfig;
 $("showMesh").onchange = sendConfig;
@@ -591,7 +843,7 @@ function drawFace(canvas, d, noFace = false) {
   const { ctx, w, h } = fitCanvas(canvas);
   ctx.clearRect(0, 0, w, h);
   if (!d) {
-    ctx.fillStyle = colors.muted; ctx.font = "13px system-ui, sans-serif"; ctx.textAlign = "center";
+    ctx.fillStyle = colors.muted; ctx.font = `${0.85 * rem()}px ${FONT}`; ctx.textAlign = "center";
     ctx.fillText("顔なし", w / 2, h / 2);
     return;
   }
@@ -651,7 +903,7 @@ function drawFace(canvas, d, noFace = false) {
   ctx.globalAlpha = 0.35; ctx.fill(); ctx.globalAlpha = 1; ctx.stroke();
   ctx.restore();
   // 表情の名前
-  ctx.fillStyle = colors.emo[top]; ctx.font = "600 13px system-ui, sans-serif"; ctx.textAlign = "center";
+  ctx.fillStyle = colors.emo[top]; ctx.font = `600 ${0.85 * rem()}px ${FONT}`; ctx.textAlign = "center";
   ctx.fillText(`${EMO[top].ja} ${(100 * d.emotion[top]).toFixed(0)}%${noFace ? "（顔なし）" : ""}`, w / 2, h - 6);
 }
 
@@ -667,10 +919,11 @@ function corr(a, b) {
 function drawCodecTimeline() {
   const { ctx, w, h } = fitCanvas($("codecTl"));
   ctx.clearRect(0, 0, w, h);
-  const pad = { l: 64, r: 44 }, laneH = h / LANES.length, iw = w - pad.l - pad.r, nF = CODEC_SEC * RATE;
+  const r = rem(), fs = 0.75 * r;
+  const pad = { l: 4.4 * r, r: 3 * r }, laneH = h / LANES.length, iw = w - pad.l - pad.r, nF = CODEC_SEC * RATE;
   const F = C.frames, i0 = F.length ? F.at(-1).i - nF + 1 : 0;
   const X = (i) => pad.l + iw * (i - i0) / (nF - 1);
-  ctx.font = "11px system-ui, sans-serif";
+  ctx.font = `${fs}px ${FONT}`;
   LANES.forEach((L, k) => {
     // 縦軸: 直近 10 秒の元と復号の値の範囲に合わせる（小さな動きも見えるように。ただし最小の幅は全体の 15%）
     const vals = [];
@@ -686,10 +939,10 @@ function drawCodecTimeline() {
     const y0 = k * laneH, Y = (v) => y0 + laneH - 3 - (laneH - 6) * Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
     ctx.strokeStyle = colors.line; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(pad.l, y0 + laneH - 0.5); ctx.lineTo(w - pad.r, y0 + laneH - 0.5); ctx.stroke();
-    ctx.fillStyle = colors.muted; ctx.textAlign = "right"; ctx.fillText(L.ja, pad.l - 6, y0 + laneH / 2 + 4);
+    ctx.fillStyle = colors.muted; ctx.textAlign = "right"; ctx.fillText(L.ja, pad.l - 0.4 * r, y0 + laneH / 2 + 0.35 * fs);
     const col = k < 3 ? colors.accent : colors.emo[[1, 3, 0, 4, 1][k - 3] ?? 1];
     const draw = (key, dash) => {
-      ctx.strokeStyle = col; ctx.lineWidth = dash ? 1.5 : 2; ctx.setLineDash(dash ? [4, 3] : []);
+      ctx.strokeStyle = col; ctx.lineWidth = (dash ? 0.12 : 0.16) * r; ctx.setLineDash(dash ? [4, 3] : []);
       ctx.beginPath();
       let pen = false;
       for (const f of F) {
@@ -703,9 +956,9 @@ function drawCodecTimeline() {
     draw("orig", false);
     draw("rec", true);
     const V = F.filter((f) => f.valid && f.orig);
-    const r = corr(V.map((f) => L.get(f.orig)), V.map((f) => L.get(f.rec)));
+    const cc = corr(V.map((f) => L.get(f.orig)), V.map((f) => L.get(f.rec)));
     ctx.fillStyle = colors.ink; ctx.textAlign = "left";
-    ctx.fillText(r == null ? "–" : r.toFixed(2), w - pad.r + 6, y0 + laneH / 2 + 4);
+    ctx.fillText(cc == null ? "–" : cc.toFixed(2), w - pad.r + 0.4 * r, y0 + laneH / 2 + 0.35 * fs);
   });
 }
 
@@ -714,10 +967,11 @@ function drawTokens() {
   ctx.clearRect(0, 0, w, h);
   const T = C.tokens, nT = CODEC_SEC * RATE / 2, nq = T.length ? T.at(-1).length : 0;
   if (!nq) return;
-  const pad = { l: 64, r: 44 }, iw = w - pad.l - pad.r, cw = iw / nT, rh = h / Math.max(nq, 1);
+  const r = rem(), fs = 0.7 * r;
+  const pad = { l: 4.4 * r, r: 3 * r }, iw = w - pad.l - pad.r, cw = iw / nT, rh = h / Math.max(nq, 1);
   const K = C.info.K;
-  ctx.font = "10px system-ui, sans-serif"; ctx.fillStyle = colors.muted; ctx.textAlign = "right";
-  for (let q = 0; q < nq; q++) ctx.fillText(`q${q + 1}`, pad.l - 6, q * rh + rh / 2 + 3);
+  ctx.font = `${fs}px ${FONT}`; ctx.fillStyle = colors.muted; ctx.textAlign = "right";
+  for (let q = 0; q < nq; q++) ctx.fillText(`q${q + 1}`, pad.l - 0.4 * r, q * rh + rh / 2 + 0.35 * fs);
   const x0 = pad.l + iw - T.length * cw;
   T.forEach((codes, j) => {
     codes.forEach((c, q) => {
