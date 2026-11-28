@@ -65,9 +65,11 @@ h2 { font-size: 1.05rem; margin: 0 0 .45rem; font-weight: 700; }
 code { font-size: .85em; background: var(--track); padding: .05em .35em; border-radius: 4px; }
 
 .notice {
-  padding: .3rem 1.2rem; font-size: .85rem; color: var(--muted, #555); background: var(--panel);
-  border-bottom: 1px solid var(--line);
+  padding: .35rem 1.2rem; font-size: .85rem; line-height: 1.45; color: var(--ink);
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel)); border-bottom: 1px solid var(--line);
 }
+.notice a { color: var(--accent); font-weight: 600; }
+.notice code { font-size: .95em; padding: 0 .25em; border-radius: 4px; background: var(--track); }
 .notice[hidden] { display: none; }
 .topbar {
   display: flex; align-items: center; justify-content: space-between; gap: .8rem; flex-wrap: wrap;
