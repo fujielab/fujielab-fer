@@ -3,8 +3,7 @@
 [English](README.md) | 日本語
 
 千葉工業大学 藤江研究室の顔表情認識のモジュール（総合システムに組み込むライブラリ）とライブデモです。
-[fujielab-db の顔表情・AU のベンチマーク](https://github.com/fujielab/fujielab-db/blob/main/benchmark/facial_expression/README.md)
-で表情・AU とも上位だった **py-feat Detectorv2（multitask v28）** を軸に、1 回の推論で
+研究室の（非公開の）顔表情・AU のベンチマークで表情・AU とも上位だった **py-feat Detectorv2（multitask v28）** を軸に、1 回の推論で
 
 - 表情 7 クラス（neutral・happy・sad・surprise・fear・disgust・anger）の確率
 - valence・arousal（-1〜1）
@@ -138,7 +137,7 @@ HF のモデルが条件への同意を求める場合は、モデルのペー�
 
 ### 比べた生徒（すべて 40 万 × 12 エポック）
 
-評価は fujielab-db のベンチマークと同じ顔の枠・同じ定義（UA は 7 表情、AU は 5 AU（1・2・4・6・12）の平均、DISFA は 3 フレームに 1 枚）。
+評価は 研究室のベンチマークと同じ顔の枠・同じ定義（UA は 7 表情、AU は 5 AU（1・2・4・6・12）の平均、DISFA は 3 フレームに 1 枚）。
 「一致」は学習に使っていない顔 4,000 での教師との表情の argmax の一致。速さは表情のモデルだけ・1 顔、GPU は RTX 4060 Ti（他のジョブなし、
 torch.compile ＋ CUDA Graph）、CPU は i9-12900K の 4 スレッド（`tools/speed_students.py` と同じ測り方）。
 
@@ -181,8 +180,8 @@ torch.compile ＋ CUDA Graph）、CPU は i9-12900K の 4 スレッド（`tools/
 # 1. 顔のチップを貯める（7 プロセス、約 1.5 時間。止めても続きから）
 python distill/extract_faces.py --out <data>/fer_distill --workers 7 --pidfile <logs>/extract.pid
 
-# 2. 評価用の集合（fujielab-db のベンチマークの環境で。ベンチマークと同じ顔の枠）
-<fujielab-db>/benchmark/facial_expression/.venv/bin/python distill/make_benchpack.py --out <...>/benchpack.pkl
+# 2. 評価用の集合（研究室のベンチマークの環境で。ベンチマークと同じ顔の枠）
+<benchmark>/benchmark/facial_expression/.venv/bin/python distill/make_benchpack.py --out <...>/benchpack.pkl
 
 # 3. 学習（1 本を GPU 1 枚で。止める: kill -- -$(cat <runs>/<名前>/pid)）
 C="--epochs 12 --epoch-size 400000 --bs 128 --lr 1e-3 --warmup 1500 --compile"
@@ -373,7 +372,7 @@ python facefeat/summarize_eval.py <data>/eval/round2.jsonl
 
 ## py-feat 本体との一致
 
-`tools/validate_benchmark.py`: fujielab-db のベンチマークの集合を、**ベンチマークと同じ顔の枠**で、このライブラリ（cv2 の切り出し＋
+`tools/validate_benchmark.py`: 研究室のベンチマークの集合を、**ベンチマークと同じ顔の枠**で、このライブラリ（cv2 の切り出し＋
 torch.compile ＋ CUDA Graph）で推論し直し、ベンチマークが控えた py-feat 本体の予測と比べた。
 
 | 集合 | 顔の数 | 表情の argmax の一致 | 確率の差（平均） | VA の差 | AU の差 | UA（7 表情）: 本ライブラリ / ベンチ | CCC V・A: 本ライブラリ / ベンチ |
@@ -409,7 +408,7 @@ distill/                    蒸留（顔の切り出し・学習・評価・学�
 
 ## 注意
 
-- ベンチマーク（fujielab-db）の注意もそのまま当てはまる: py-feat v28 の学習データには DISFA・EmotioNet・ExpW が入っている
+- 研究室のベンチマークの注意もそのまま当てはまる: py-feat v28 の学習データには DISFA・EmotioNet・ExpW が入っている
   （py-feat の[データセットの一覧](https://github.com/cosanlab/py-feat/blob/main/LICENSES/DATASETS.md)）ので、これらの集合での値は
   教師にとって（間接的に生徒にとっても）学習に使っていないデータでの値ではない。VA はモデルカードの値より低い（AffectNet の val の CCC 0.58 / 0.52）。
 - AU20 は実質は機能しない（py-feat のモデルカードの F1 0.057）。

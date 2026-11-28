@@ -4,8 +4,7 @@ English | [日本語](https://github.com/fujielab/fujielab-fer/blob/main/README_
 
 Fast facial expression recognition from Fujie Laboratory (Chiba Institute of Technology), as a library to embed in
 larger systems and as live demos. It is built around **py-feat Detectorv2 (multitask v28)**, which ranked at the top
-for both emotion and action units in our
-[facial-expression / AU benchmark](https://github.com/fujielab/fujielab-db/blob/main/benchmark/facial_expression/README.md).
+for both emotion and action units in our (internal) facial-expression / AU benchmark.
 One forward pass gives
 
 - probabilities of 7 emotions (neutral, happy, sad, surprise, fear, disgust, anger)
@@ -202,8 +201,8 @@ with 4 threads (`tools/speed_students.py`).
 # 1. Collect face chips (7 processes, about 1.5 hours; resumes where it stopped)
 python distill/extract_faces.py --out <data>/fer_distill --workers 7 --pidfile <logs>/extract.pid
 
-# 2. Evaluation sets (in the environment of the fujielab-db benchmark; same face boxes as the benchmark)
-<fujielab-db>/benchmark/facial_expression/.venv/bin/python distill/make_benchpack.py --out <...>/benchpack.pkl
+# 2. Evaluation sets (in the environment of our internal benchmark; same face boxes as the benchmark)
+<benchmark>/benchmark/facial_expression/.venv/bin/python distill/make_benchpack.py --out <...>/benchpack.pkl
 
 # 3. Training (one run per GPU; stop with: kill -- -$(cat <runs>/<name>/pid))
 C="--epochs 12 --epoch-size 400000 --bs 128 --lr 1e-3 --warmup 1500 --compile"
