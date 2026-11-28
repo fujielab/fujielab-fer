@@ -21,6 +21,7 @@ const I18N = {
   en: {
     page_title: "fujielab-fer live demo",
     subtitle: "Facial expression recognition live demo",
+    notice_html: "Research demo of <a href=\"https://github.com/fujielab/fujielab-fer\" target=\"_blank\" rel=\"noopener\">fujielab-fer</a> (non-commercial research use only). Camera frames are sent to this server for inference and are not stored.",
     latency: "Latency",
     conn_off: "Not connected", conn_connecting: "Connecting…", conn_on: "Connected", conn_closed: "Disconnected",
     srv_info: (dev, be, sz, comp) => `${dev} · detector ${be} ${sz}${comp ? " · compile" : ""}`,
@@ -94,6 +95,7 @@ const I18N = {
   ja: {
     page_title: "fujielab-fer ライブデモ",
     subtitle: "表情認識ライブデモ",
+    notice_html: "<a href=\"https://github.com/fujielab/fujielab-fer\" target=\"_blank\" rel=\"noopener\">fujielab-fer</a> の研究用のデモです（非商用の研究目的に限ります）。カメラの映像は推論のためにこのサーバーに送られますが、保存はしません。",
     latency: "遅延",
     conn_off: "未接続", conn_connecting: "接続中…", conn_on: "接続", conn_closed: "切断",
     srv_info: (dev, be, sz, comp) => `${dev} ・ 検出 ${be} ${sz}${comp ? " ・ compile" : ""}`,
@@ -353,6 +355,7 @@ function sendConfig() {
 function onMessage(m) {
   if (m.type === "hello") {
     S.info = m;
+    $("notice").hidden = !m.notice;
     renderServerInfo();
     if (m.aus) buildPanel(m.aus);
     setupCodec(m.codec);

@@ -64,6 +64,11 @@ h2 { font-size: 1.05rem; margin: 0 0 .45rem; font-weight: 700; }
 .muted { color: var(--muted); font-weight: 400; font-size: .82rem; margin-left: .25rem; }
 code { font-size: .85em; background: var(--track); padding: .05em .35em; border-radius: 4px; }
 
+.notice {
+  padding: .3rem 1.2rem; font-size: .85rem; color: var(--muted, #555); background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.notice[hidden] { display: none; }
 .topbar {
   display: flex; align-items: center; justify-content: space-between; gap: .8rem; flex-wrap: wrap;
   padding: .45rem 1.2rem; background: var(--panel); border-bottom: 1px solid var(--line);

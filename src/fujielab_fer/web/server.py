@@ -78,7 +78,7 @@ def _codec_frames(fs_frames, outs, norm, offsets):
     return res
 
 
-def create_app(fer, workers: int = 2, codec=None, samples=None):
+def create_app(fer, workers: int = 2, codec=None, samples=None, notice: bool = False):
     from fastapi import FastAPI, WebSocket, WebSocketDisconnect
     from fastapi.responses import FileResponse
     from fastapi.staticfiles import StaticFiles
@@ -86,7 +86,8 @@ def create_app(fer, workers: int = 2, codec=None, samples=None):
     app = FastAPI(title="fujielab-fer web demo")
     pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="fer")
     info = {"device": fer.device, "det_backend": fer.detector.backend, "det_size": fer.detector.det_size,
-            "emotions": EMOTION_NAMES, "aus": AU_NAMES, "compile": bool(fer.engine._net is not fer.engine.model)}
+            "emotions": EMOTION_NAMES, "aus": AU_NAMES, "compile": bool(fer.engine._net is not fer.engine.model),
+            "notice": notice}
     if fer.device.startswith("cuda"):
         import torch
 
@@ -248,11 +249,19 @@ def main(argv=None):
     ap.add_argument("--sample-duration", type=float, default=180.0, help="video input: duration (s; played in a loop)")
     ap.add_argument("--codec", default=None,
                     help="(4b) tokenizer (a train_seq.py run dir or last.pt); also shows the encode -> decode result")
+    ap.add_argument("--public-notice", action="store_true",
+                    help="show a notice for a public demo (frames are not stored; non-commercial research only)")
+    ap.add_argument("--threads", type=int, default=0, help="torch CPU threads (0 = torch default)")
     a = ap.parse_args(argv)
 
     import uvicorn
 
     from ..recognizer import FaceExpressionRecognizer
+
+    if a.threads > 0:
+        import torch
+
+        torch.set_num_threads(a.threads)
 
     print("[fujielab-fer-web] preparing the models (torch.compile takes about 1 min the first time)...", flush=True)
     fer = FaceExpressionRecognizer(weights=a.weights, device=a.device, det_size=a.det_size, det_backend=a.det_backend,
@@ -274,7 +283,7 @@ def main(argv=None):
         samples = SampleStore(cache, a.samples_per, a.sample_start, a.sample_duration)
         samples.prepare_all()                 # convert in the background (finished ones are not rebuilt)
         print(f"[fujielab-fer-web] video input: {len(samples.items)} videos ({cache})", flush=True)
-    app = create_app(fer, codec=codec, samples=samples)
+    app = create_app(fer, codec=codec, samples=samples, notice=a.public_notice)
     ssl = {}
     if a.ssl or a.certfile:
         cert, key = (a.certfile, a.keyfile) if a.certfile else self_signed_cert([socket.gethostname(), "localhost"])
