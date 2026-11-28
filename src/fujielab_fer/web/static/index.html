@@ -73,9 +73,13 @@
       <label data-i18n-title="smooth_tip" title="Output smoothing (further right: smoother but more lag)"><span
           data-i18n="smooth">Smoothing</span> <input id="smooth" type="range" min="0" max="0.9"
         step="0.1" value="0.5"></label>
+      <label data-i18n-title="view_tip"><span data-i18n="view">View</span> <select id="viewSel">
+        <option value="live" selected data-i18n="view_live">Live video</option><option value="sync"
+          data-i18n="view_sync">Analyzed frame</option></select></label>
       <label class="chk"><input id="mirror" type="checkbox" checked><span data-i18n="mirror">Mirror</span></label>
       <label class="chk"><input id="showMesh" type="checkbox" checked><span data-i18n="mesh">Mesh</span></label>
       <label class="chk"><input id="showGaze" type="checkbox" checked><span data-i18n="gaze">Gaze</span></label>
+      <label class="chk" id="codecToggle" hidden data-i18n-title="codec_toggle_tip"><input id="codecOn" type="checkbox"><span data-i18n="codec_toggle">Tokenizer</span></label>
       <button id="recBtn" class="ghost" data-i18n-title="rec_tip" title="Save the results as JSONL">● Record</button>
       <span class="fs-ctl" data-i18n-title="fs_tip" title="Size of text and figures (enlarge when projecting)"><span
           data-i18n="fs">Size</span>

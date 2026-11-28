@@ -3,7 +3,7 @@
 The browser shows the camera video itself and sends JPEG frames over a WebSocket; the server returns only the results
 (expressions etc., as JSON) and the browser draws them over the video. The video stays smooth at the camera's frame
 rate while the results update at the inference rate. The browser does not send the next frame until the result comes
-back (only one frame in flight), so latency does not pile up even when processing is slow.
+back (one frame in flight; ``--inflight 2`` for a remote server), so latency does not pile up even when processing is slow.
 
     uv sync --extra web
     uv run fujielab-fer-web                     # http://localhost:8000
@@ -24,7 +24,8 @@ With ``--codec <run dir>``, the server also returns the result of encoding -> de
 selected face's (1) features are aligned to 25 Hz, tokenized every 2 frames and decoded; ``codec``: ``{"frames":
 [{"i", "valid", "orig", "rec"}], "codes": [[n_q values] ...]}``). The browser draws the original and the decoded
 features side by side, and the tokens as a strip. The config ``{"type": "config", "codec_nq": 4, "select": <face id>}``
-changes the number of codebooks used and the face to follow.
+changes the number of codebooks used and the face to follow; ``{"type": "config", "codec": false}`` switches the
+tokenizer off (``--codec-off`` starts with it off).
 """
 
 # FastAPI decides parameter kinds from type annotations. Do not use `from __future__ import annotations`, so that the
@@ -78,7 +79,8 @@ def _codec_frames(fs_frames, outs, norm, offsets):
     return res
 
 
-def create_app(fer, workers: int = 2, codec=None, samples=None, notice: bool = False):
+def create_app(fer, workers: int = 2, codec=None, samples=None, notice: bool = False, inflight: int = 1,
+               codec_on: bool = True, view: str = "live"):
     from fastapi import FastAPI, WebSocket, WebSocketDisconnect
     from fastapi.responses import FileResponse
     from fastapi.staticfiles import StaticFiles
@@ -87,7 +89,7 @@ def create_app(fer, workers: int = 2, codec=None, samples=None, notice: bool = F
     pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="fer")
     info = {"device": fer.device, "det_backend": fer.detector.backend, "det_size": fer.detector.det_size,
             "emotions": EMOTION_NAMES, "aus": AU_NAMES, "compile": bool(fer.engine._net is not fer.engine.model),
-            "notice": notice}
+            "notice": notice, "inflight": inflight, "view": view}
     if fer.device.startswith("cuda"):
         import torch
 
@@ -98,7 +100,7 @@ def create_app(fer, workers: int = 2, codec=None, samples=None, notice: bool = F
         ci = codec.info
         info["codec"] = {"model": ci["model"], "n_q": ci["n_q"], "K": ci["K"], "baseline_tau": ci["baseline_tau"],
                          "step": ci["step"], "adv": ci["adv"], "name": ci.get("name") or Path(ci["path"]).parent.name,
-                         "blendshapes": list(BLENDSHAPE_NAMES)}
+                         "blendshapes": list(BLENDSHAPE_NAMES), "on": codec_on}
 
     @app.get("/")
     async def index():
@@ -131,7 +133,7 @@ def create_app(fer, workers: int = 2, codec=None, samples=None, notice: bool = F
     async def ws_endpoint(ws: WebSocket):
         await ws.accept()
         sess = fer.session(box_smoothing=0.5, output_smoothing=0.5)
-        opts = {"mesh": True, "nq": None, "select": None}
+        opts = {"mesh": True, "nq": None, "select": None, "codec": codec_on}
         if codec is not None:
             from ..stream import CodecStream, FaceFeatureStream
 
@@ -151,18 +153,20 @@ def create_app(fer, workers: int = 2, codec=None, samples=None, notice: bool = F
             t = dict(sess.timings)
             t["decode"] = (t1 - t0) * 1000
             cod = None
-            if codec is not None:
+            if codec is not None and opts["codec"]:
                 t2 = time.perf_counter()
                 face = next((f for f in faces if f.track_id == opts["select"]), None)
                 if face is None and faces:
                     face = max(faces, key=lambda f: (f.box[2] - f.box[0]) * (f.box[3] - f.box[1]))
                 outs, codes = [], []
-                for fr in fs.push(time.monotonic(), face):
-                    pending.append(fr)
-                    o = cs.push(fr.z, fr.valid, opts["nq"])
-                    if o is not None:
-                        pair, pending[:] = pending[-2:], []
-                        outs += list(zip(pair, o["rec"]))
+                new = fs.push(time.monotonic(), face)
+                pending.extend(new)
+                toks = cs.push_many([fr.z for fr in new], [fr.valid for fr in new], opts["nq"])
+                if toks:                          # the last 2 * len(toks) finalized frames, in order
+                    n_done = len(pending) - len(pending) % 2
+                    done, pending[:] = pending[n_done - 2 * len(toks):n_done], pending[n_done:]
+                    for j, o in enumerate(toks):
+                        outs += list(zip(done[2 * j:2 * j + 2], o["rec"]))
                         codes.append(o["codes"])
                 offsets = {fr.index: fr.z_norm - fr.z for fr, _ in outs if fr.valid}
                 cod = {"frames": _codec_frames(fs, outs, fs.norm, offsets), "codes": codes}
@@ -189,6 +193,11 @@ def create_app(fer, workers: int = 2, codec=None, samples=None, notice: bool = F
                             opts["nq"] = int(c["codec_nq"]) or None
                         if "select" in c:
                             opts["select"] = c["select"]
+                        if "codec" in c and codec is not None and bool(c["codec"]) != opts["codec"]:
+                            opts["codec"] = bool(c["codec"])
+                            fs.reset()                # start the 25 Hz stream and the tokens afresh
+                            cs.reset()
+                            pending.clear()
                     elif c.get("type") == "reset":
                         sess.reset()
                         if codec is not None:
@@ -249,9 +258,16 @@ def main(argv=None):
     ap.add_argument("--sample-duration", type=float, default=180.0, help="video input: duration (s; played in a loop)")
     ap.add_argument("--codec", default=None,
                     help="(4b) tokenizer (a train_seq.py run dir or last.pt); also shows the encode -> decode result")
+    ap.add_argument("--codec-off", action="store_true",
+                    help="with --codec: start with the tokenizer switched off (the user can switch it on in the UI)")
+    ap.add_argument("--view", default="live", choices=["live", "sync"],
+                    help="initial view: live = the camera video with the latest results over it; sync = the analyzed "
+                         "frame with its own results (no misalignment; for a slow or remote server)")
     ap.add_argument("--public-notice", action="store_true",
                     help="show a notice for a public demo (frames are not stored; non-commercial research only)")
     ap.add_argument("--threads", type=int, default=0, help="torch CPU threads (0 = torch default)")
+    ap.add_argument("--inflight", type=int, default=1,
+                    help="frames the browser may have in flight (2 hides the network round trip of a remote server)")
     a = ap.parse_args(argv)
 
     import uvicorn
@@ -283,7 +299,8 @@ def main(argv=None):
         samples = SampleStore(cache, a.samples_per, a.sample_start, a.sample_duration)
         samples.prepare_all()                 # convert in the background (finished ones are not rebuilt)
         print(f"[fujielab-fer-web] video input: {len(samples.items)} videos ({cache})", flush=True)
-    app = create_app(fer, codec=codec, samples=samples, notice=a.public_notice)
+    app = create_app(fer, codec=codec, samples=samples, notice=a.public_notice, inflight=a.inflight,
+                     codec_on=not a.codec_off, view=a.view)
     ssl = {}
     if a.ssl or a.certfile:
         cert, key = (a.certfile, a.keyfile) if a.certfile else self_signed_cert([socket.gethostname(), "localhost"])

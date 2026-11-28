@@ -39,6 +39,9 @@ const I18N = {
     det: "Detect", det_tip: "Run face detection every N frames (tracking in between)", det_every: "Every frame",
     smooth: "Smoothing", smooth_tip: "Output smoothing (further right: smoother but more lag)",
     mirror: "Mirror", mesh: "Mesh", gaze: "Gaze",
+    view: "View", view_live: "Live video", view_sync: "Analyzed frame",
+    view_tip: "Live video: the camera as is, with the latest results drawn over it (they lag behind the video). "
+      + "Analyzed frame: the frame that was analyzed, with its own results (in sync, but updates only at the inference rate)",
     rec: "● Record", rec_stop: (n) => `■ Stop (${n})`, rec_tip: "Save the results as JSONL",
     fs: "Size", fs_tip: "Size of text and figures (enlarge when projecting)", fs_down: "Smaller text", fs_up: "Larger text",
     st_preparing: " (converting)", st_none: " (not converted)", st_error: " (error)",
@@ -49,6 +52,7 @@ const I18N = {
     timings: "Processing time (ms)",
     t_decode: "JPEG", t_detect: "Detect", t_crop: "Crop", t_model: "Expression", t_codec: "Codec", t_server: "Total",
     t_rtt: "Round trip",
+    codec_toggle: "Tokenizer", codec_toggle_tip: "Show the face tokenizer for spoken dialogue (encode -> decode)",
     codec_title: "Encode → decode", codec_nq: "Codebooks", codec_nq_tip: "Number of codebooks used (fewer = lower bitrate)",
     codec_info: (name, base, K, tau, step) =>
       `${name} (base ${base}, ${K} codes${tau ? `, baseline subtraction ${tau} s` : ""}, step ${step})`,
@@ -112,6 +116,9 @@ const I18N = {
     det: "検出", det_tip: "何フレームに 1 回顔を検出するか（間は追跡）", det_every: "毎回",
     smooth: "平滑化", smooth_tip: "出力の平滑化（右ほど滑らか・遅れる）",
     mirror: "鏡像", mesh: "メッシュ", gaze: "視線",
+    view: "表示", view_live: "ライブ映像", view_sync: "認識したフレーム",
+    view_tip: "ライブ映像: カメラの映像をそのまま表示し、最新の結果を重ねる（結果は映像より遅れる）。"
+      + "認識したフレーム: 認識に使ったフレームとその結果を表示する（ずれないが、更新は推論の速さ）",
     rec: "● 記録", rec_stop: (n) => `■ 停止（${n}）`, rec_tip: "結果を JSONL で保存",
     fs: "字", fs_tip: "字・図の大きさ（スクリーンに映すときは大きく）", fs_down: "字を小さく", fs_up: "字を大きく",
     st_preparing: "（変換中）", st_none: "（未変換）", st_error: "（エラー）",
@@ -122,6 +129,7 @@ const I18N = {
     timings: "処理時間 ms",
     t_decode: "JPEG", t_detect: "検出", t_crop: "切り出し", t_model: "表情", t_codec: "符号化", t_server: "合計",
     t_rtt: "往復",
+    codec_toggle: "トークナイザ", codec_toggle_tip: "対話向けの顔のトークナイザ（符号化 → 復号）を表示する",
     codec_title: "符号化 → 復号", codec_nq: "コードブック", codec_nq_tip: "使うコードブックの数（少ないほどビットレートが低い）",
     codec_info: (name, base, K, tau, step) =>
       `${name}（土台 ${base}、${K} 語${tau ? `、基準の引き算 ${tau} 秒` : ""}、step ${step}）`,
@@ -193,7 +201,7 @@ const video = $("video"), overlay = $("overlay"), octx = overlay.getContext("2d"
 const grab = document.createElement("canvas"), gctx = grab.getContext("2d");
 
 const S = {
-  ws: null, stream: null, running: false, inflight: null, nextId: 1, latest: null, info: null,
+  ws: null, stream: null, running: false, inflight: [], maxInflight: 1, nextId: 1, latest: null, info: null,
   selected: null, history: [], fpsT: [], rttEma: null, recording: null, aus: [], au: null,
   conn: ["conn_off", "off"], panel: null, camListed: false,
 };
@@ -331,7 +339,7 @@ function connect() {
   ws.onopen = () => { setConn("conn_on", "on"); sendConfig(); pump(); };
   ws.onclose = () => {
     setConn("conn_closed", "bad");
-    S.inflight = null;
+    S.inflight = [];
     if (S.running) setTimeout(connect, 1000);
   };
   ws.onmessage = (ev) => onMessage(JSON.parse(ev.data));
@@ -348,13 +356,15 @@ function sendConfig() {
   if (!S.ws || S.ws.readyState !== 1) return;
   const c = { type: "config", detect_interval: +$("detInt").value, smoothing: +$("smooth").value,
     mesh: $("showMesh").checked, select: S.selected };
-  if (C.info) c.codec_nq = +$("codecNq").value;
+  if (C.info) { c.codec_nq = +$("codecNq").value; c.codec = $("codecOn").checked; }
   S.ws.send(JSON.stringify(c));
 }
 
 function onMessage(m) {
   if (m.type === "hello") {
     S.info = m;
+    S.maxInflight = Math.max(1, m.inflight || 1);
+    if (m.view && !S.viewInit) { $("viewSel").value = m.view; S.viewInit = true; }
     $("notice").hidden = !m.notice;
     renderServerInfo();
     if (m.aus) buildPanel(m.aus);
@@ -363,16 +373,18 @@ function onMessage(m) {
   }
   if (m.type !== "result" && m.type !== "error") return;
   const now = performance.now();
-  if (S.inflight && m.id === S.inflight.id) {
-    const rtt = now - S.inflight.t;
-    S.rttEma = S.rttEma == null ? rtt : 0.9 * S.rttEma + 0.1 * rtt;
-    m.scale = S.inflight.scale;
-    S.inflight = null;
-  } else {
-    return; // drop stale responses (e.g. after a timeout)
-  }
+  const k = S.inflight.findIndex((f) => f.id === m.id);
+  if (k < 0) return; // drop stale responses (e.g. after a timeout)
+  const sent = S.inflight[k];
+  S.inflight.splice(0, k).forEach(dropFrame);   // earlier frames that never came back are given up
+  S.inflight.shift();
+  const rtt = now - sent.t;
+  S.rttEma = S.rttEma == null ? rtt : 0.9 * S.rttEma + 0.1 * rtt;
+  m.scale = sent.scale;
   if (m.type === "result") {
     m.recv = now;
+    m.frame = sent.bmp || null;           // the analyzed frame (for the "Analyzed frame" view)
+    if (S.latest && S.latest.frame && S.latest.frame !== m.frame) S.latest.frame.close();
     S.latest = m;
     S.fpsT.push(now);
     while (S.fpsT.length && now - S.fpsT[0] > 2000) S.fpsT.shift();
@@ -381,9 +393,10 @@ function onMessage(m) {
   pump();
 }
 
-// Keep only one frame in flight (send the next one after the result arrives) -> no latency build-up when slow
+// Keep at most maxInflight frames in flight (1 by default: send the next one after the result arrives) -> no latency
+// build-up when slow. A hosted demo far from the user uses 2 so that the network round trip overlaps the inference
 function pump() {
-  if (!S.running || S.inflight || !S.ws || S.ws.readyState !== 1) return;
+  if (!S.running || S.inflight.length >= S.maxInflight || !S.ws || S.ws.readyState !== 1) return;
   const vw = video.videoWidth, vh = video.videoHeight;
   if (!vw || !vh) { setTimeout(pump, 50); return; }
   const maxSide = +$("sendSize").value;
@@ -392,18 +405,23 @@ function pump() {
   if (grab.width !== w || grab.height !== h) { grab.width = w; grab.height = h; }
   gctx.drawImage(video, 0, 0, w, h);
   const id = S.nextId++ >>> 0;
-  S.inflight = { id, t: performance.now(), scale };
+  const entry = { id, t: performance.now(), scale };
+  S.inflight.push(entry);
+  if (syncView()) createImageBitmap(grab).then((b) => { entry.bmp = b; }).catch(() => {});
   grab.toBlob(async (blob) => {
-    if (!blob || !S.ws || S.ws.readyState !== 1) { S.inflight = null; return; }
+    if (!blob || !S.ws || S.ws.readyState !== 1) { S.inflight = S.inflight.filter((f) => f !== entry); dropFrame(entry); return; }
     const body = new Uint8Array(await blob.arrayBuffer());
     const buf = new Uint8Array(4 + body.length);
     new DataView(buf.buffer).setUint32(0, id, true);
     buf.set(body, 4);
     S.ws.send(buf);
+    // with more than one frame in flight, send the next one after a gap of about one inference time
+    if (S.inflight.length < S.maxInflight) setTimeout(pump, Math.max(30, (S.rttEma || 200) / (S.maxInflight + 1)));
   }, "image/jpeg", 0.8);
 }
 setInterval(() => { // safety net when no response arrives
-  if (S.inflight && performance.now() - S.inflight.t > 3000) { S.inflight = null; pump(); }
+  const old = S.inflight.filter((f) => performance.now() - f.t > 3000);
+  if (old.length) { S.inflight = S.inflight.filter((f) => !old.includes(f)); old.forEach(dropFrame); pump(); }
   $("fps").textContent = S.fpsT.length > 1 ? (1000 * (S.fpsT.length - 1) / (S.fpsT.at(-1) - S.fpsT[0])).toFixed(1) : "–";
   $("rtt").textContent = S.rttEma == null ? "–" : S.rttEma.toFixed(0);
 }, 250);
@@ -793,13 +811,24 @@ function contentRect() {
   return { x: (r.width - vw * s) / 2, y: (r.height - vh * s) / 2, s, w: vw * s, h: vh * s, cw: r.width, ch: r.height };
 }
 
+function syncView() { return $("viewSel").value === "sync"; }
+function dropFrame(f) { if (f && f.bmp) { f.bmp.close(); f.bmp = null; } }
+
 function render() {
   requestAnimationFrame(render);
   const { ctx } = fitCanvas(overlay);
   const R = contentRect();
   ctx.clearRect(0, 0, R.cw, R.ch);
   const m = S.latest;
-  if (!S.running || !m || performance.now() - m.recv > 1500) return;
+  const sync = syncView() && S.running;
+  video.classList.toggle("behind", !!(sync && m && m.frame));   // the analyzed frame is drawn on the canvas instead
+  if (sync && m && m.frame) {
+    ctx.save();
+    if ($("mirror").checked) { ctx.translate(2 * R.x + R.w, 0); ctx.scale(-1, 1); }
+    ctx.drawImage(m.frame, R.x, R.y, R.w, R.h);
+    ctx.restore();
+  }
+  if (!S.running || !m || (!sync && performance.now() - m.recv > 1500)) return;
   const mirror = $("mirror").checked;
   // coordinates of the sent image -> display coordinates
   const k = R.s / m.scale;
@@ -894,7 +923,8 @@ function stop() {
   S.running = false;
   stopCamera();
   if (S.ws) S.ws.close();
-  S.ws = null; S.inflight = null; S.latest = null; S.au = null;
+  S.inflight.forEach(dropFrame);
+  S.ws = null; S.inflight = []; S.latest = null; S.au = null;
   setConn("conn_off", "off");
   drawPanels();
   $("placeholder").hidden = false;
@@ -932,6 +962,12 @@ video.addEventListener("resize", fitAspect);
 $("detInt").onchange = sendConfig;
 $("smooth").oninput = sendConfig;
 $("showMesh").onchange = sendConfig;
+$("codecOn").onchange = () => {
+  $("codecCard").hidden = !$("codecOn").checked;
+  C.frames = []; C.tokens = [];        // the server restarts the stream when switched
+  sendConfig();
+  drawCodec();
+};
 $("recBtn").onclick = () => {
   if (!S.recording) {
     S.recording = [];
@@ -973,7 +1009,9 @@ const bs = (d, n) => d.blendshapes[C.bsIdx[n]] ?? 0;
 
 function setupCodec(info) {
   C.info = info || null;
-  $("codecCard").hidden = !info;
+  $("codecToggle").hidden = !info;
+  if (info && !C.toggleInit) { $("codecOn").checked = !!info.on; C.toggleInit = true; }   // keep the choice on reconnect
+  $("codecCard").hidden = !info || !$("codecOn").checked;
   if (!info) return;
   C.bsIdx = Object.fromEntries(info.blendshapes.map((n, i) => [n, i]));
   const opts = [];

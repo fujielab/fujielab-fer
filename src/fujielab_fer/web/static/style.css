@@ -111,6 +111,7 @@ code { font-size: .85em; background: var(--track); padding: .05em .35em; border-
   position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
 }
 .video-wrap video.mirror { transform: scaleX(-1); }
+.video-wrap video.behind { visibility: hidden; }
 .video-wrap canvas { cursor: pointer; }
 .placeholder {
   position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;

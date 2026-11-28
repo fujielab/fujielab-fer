@@ -157,18 +157,31 @@ class CodecStream:
 
     def push(self, z: np.ndarray, valid: bool, n_q: int | None = None):
         """One 25 Hz frame -> {"codes": [n_q], "rec": [2, D]} once a token is finalized, otherwise None."""
+        out = self.push_many([z], [valid], n_q)
+        return out[0] if out else None
+
+    def push_many(self, zs, valids, n_q: int | None = None) -> list[dict]:
+        """Several 25 Hz frames at once -> the tokens they finalize (same as calling ``push`` for each frame, but the
+        model runs once: each token still sees up to ``context`` frames of history)."""
+        k = 0
+        for z, v in zip(zs, valids):
+            self.buf.append(np.concatenate([z, [1.0 if v else 0.0]]).astype(np.float32))
+            self.count += 1
+            k += self.count % 2 == 0
+        if k == 0:
+            return []
+        k = min(k, self.context // 2)                  # tokens older than one context are dropped
+        keep = self.context + 2 * (k - 1) + self.count % 2
+        while len(self.buf) > keep:                    # keep an even-indexed frame (token boundary) at the head
+            self.buf.popleft()
+            self.buf.popleft()
+        frames = list(self.buf)[:len(self.buf) - self.count % 2]   # up to the last finalized token
         torch = self.torch
-        self.buf.append(np.concatenate([z, [1.0 if valid else 0.0]]).astype(np.float32))
-        self.count += 1
-        if self.count % 2:
-            return None
-        while len(self.buf) > self.context:            # keep an even-indexed frame (token boundary) at the head
-            self.buf.popleft()
-            self.buf.popleft()
-        x = torch.from_numpy(np.stack(self.buf))[None].to(self.device)
+        x = torch.from_numpy(np.stack(frames))[None].to(self.device)
         # the model amplifies TF32 rounding errors in convolutions (results change with segmentation), so disable TF32 here only
         with torch.no_grad(), torch.backends.cudnn.flags(enabled=True, allow_tf32=False):
             lat = self.net.encode_latent(x).float()
             q, codes, _ = self.net.rvq(lat, n_q or self.n_q)
-            rec = self.net.decode_latent(q)[0, -2:].float().cpu().numpy()
-        return {"codes": codes[0, -1].cpu().numpy().tolist(), "rec": rec}
+            rec = self.net.decode_latent(q)[0, -2 * k:].float().cpu().numpy()
+        codes = codes[0, -k:].cpu().numpy()
+        return [{"codes": codes[j].tolist(), "rec": rec[2 * j:2 * j + 2]} for j in range(k)]
