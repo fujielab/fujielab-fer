@@ -108,6 +108,11 @@ def create_app(fer, workers: int = 2, codec=None, samples=None, notice: bool = F
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
+    # page settings that are needed before connecting (the notice is shown as soon as the page opens)
+    @app.get("/api/info")
+    async def page_info():
+        return {"notice": notice, "view": view}
+
     # video input (samples.py): list, start conversion, converted video (FileResponse supports Range)
     @app.get("/api/samples")
     async def sample_list():

@@ -298,6 +298,10 @@ function renderSamples() {
   if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
 }
 loadSamples();
+fetch("/api/info").then((r) => r.json()).then((m) => {   // before connecting: notice and initial view
+  $("notice").hidden = !m.notice;
+  if (m.view && !S.viewInit) { $("viewSel").value = m.view; S.viewInit = true; }
+}).catch(() => {});
 
 async function waitSample(id) {
   const st = $("phStatus");
