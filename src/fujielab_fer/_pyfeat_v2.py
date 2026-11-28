@@ -1,18 +1,20 @@
-"""py-feat Detectorv2 の multitask モデル（face_multitask_v28）の推論用の定義。
+"""Inference definition of the py-feat Detectorv2 multitask model (face_multitask_v28).
 
-py-feat 2.1.3（MIT License, Copyright (c) 2022 Jin Hyun Cheong, Tiankang Xie, Sophie Byrne, Eshin Jolly, Luke Chang;
-``feat/multitask/model_v2.py``・``heads_v3.py``・``heads_v26.py``）から、v28 の設定
-（``use_head_v3=True``・``drop_mefl=True``・``gaze_eye_roi=True``・``gaze_pose_6d=True``・``gaze_bins=180``・
-``n_blendshape=52``・``mesh_normalized=True``）で実際に通る経路だけを取り出したもの。重みのキー名は py-feat と同じ
-（``load_state_dict(strict=True)`` で読める）。重み自体（HF ``py-feat/face_multitask_v2``）は research-only。
+Extracted from py-feat 2.1.3
+(MIT License, Copyright (c) 2022 Jin Hyun Cheong, Tiankang Xie, Sophie Byrne, Eshin Jolly, Luke Chang;
+``feat/multitask/model_v2.py``, ``heads_v3.py``, ``heads_v26.py``), keeping only the paths actually taken with the v28
+settings (``use_head_v3=True``, ``drop_mefl=True``, ``gaze_eye_roi=True``, ``gaze_pose_6d=True``, ``gaze_bins=180``,
+``n_blendshape=52``, ``mesh_normalized=True``). Weight key names are the same as in py-feat (loadable with
+``load_state_dict(strict=True)``). The weights themselves (HF ``py-feat/face_multitask_v2``) are research-only.
 
-py-feat の実装からの変更（数値は同じ。bf16 の丸めの差だけ）:
+Changes from the py-feat implementation (numerically identical up to bf16 rounding differences):
 
-- **AFG**: AU ごとの 20 個の 1×1 conv＋BN＋ReLU を、BN を畳み込んだ 1 個の conv（512→20×512）にまとめる。
-  MEFL を使わない v28 では空間の特徴 ``U`` は平均しか使われないので、``v = mean(ReLU(conv(x)))`` だけを計算する。
-- **目の ROI**: ``mesh[:, [33, 133], :]`` のような Python の list の添字は、毎回 CPU で添字のテンソルを作って GPU へ
-  送る（=同期が起きる、CUDA Graph に載らない）ので、添字を buffer として持つ。
-- 学習だけに使う部品（``log_var_*``・dropout・distill の経路）は持たない。
+- **AFG**: the 20 per-AU 1x1 conv + BN + ReLU blocks are merged into one conv with BN folded in (512 -> 20x512).
+  In v28, which does not use MEFL, only the mean of the spatial feature ``U`` is used, so only
+  ``v = mean(ReLU(conv(x)))`` is computed.
+- **Eye ROI**: Python list indexing such as ``mesh[:, [33, 133], :]`` builds an index tensor on the CPU and sends it to
+  the GPU every time (= a sync, and not capturable by CUDA Graph), so the indices are kept as buffers.
+- Training-only parts (``log_var_*``, dropout, the distill path) are omitted.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ N_MESH = 478
 AU_NAMES = ["AU01", "AU02", "AU04", "AU05", "AU06", "AU07", "AU09", "AU10", "AU11", "AU12",
             "AU14", "AU15", "AU17", "AU20", "AU23", "AU24", "AU25", "AU26", "AU28", "AU43"]
 EMOTION_NAMES = ["neutral", "happy", "sad", "surprise", "fear", "disgust", "anger"]   # py-feat: Neutral, Happy, ...
-# MediaPipe の 52 ブレンドシェイプ（ARKit）の名前（py-feat の MP_BLENDSHAPE_NAMES と同じ順）
+# names of the 52 MediaPipe blendshapes (ARKit) (same order as py-feat's MP_BLENDSHAPE_NAMES)
 BLENDSHAPE_NAMES = [
     "_neutral", "browDownLeft", "browDownRight", "browInnerUp", "browOuterUpLeft", "browOuterUpRight",
     "cheekPuff", "cheekSquintLeft", "cheekSquintRight", "eyeBlinkLeft", "eyeBlinkRight", "eyeLookDownLeft",
@@ -39,7 +41,7 @@ BLENDSHAPE_NAMES = [
     "mouthSmileLeft", "mouthSmileRight", "mouthStretchLeft", "mouthStretchRight", "mouthUpperUpLeft",
     "mouthUpperUpRight", "noseSneerLeft", "noseSneerRight",
 ]
-# MediaPipe の 478 点 → dlib の 68 点（py-feat の DLIB68_FROM_MP478）
+# MediaPipe 478 points -> dlib 68 points (py-feat's DLIB68_FROM_MP478)
 DLIB68_FROM_MP478 = [
     127, 234, 93, 132, 58, 172, 136, 150, 176, 148, 152, 377, 400, 379, 365, 397, 356, 70, 63, 105, 66, 107, 336, 296,
     334, 293, 300, 168, 6, 195, 4, 240, 75, 1, 305, 460, 33, 160, 158, 133, 153, 144, 362, 385, 387, 263, 373, 380, 61,
@@ -48,7 +50,7 @@ DLIB68_FROM_MP478 = [
 LEFT_EYE_CORNERS = (33, 133)
 RIGHT_EYE_CORNERS = (362, 263)
 
-# v28 の設定（safetensors の metadata の config のうち、推論に効くもの）
+# v28 settings (the parts of the config in the safetensors metadata that affect inference)
 V28_CONFIG = dict(
     backbone="convnextv2_tiny.fcmae_ft_in22k_in1k", image_size=224, n_au=20, n_emotion=7, n_blendshape=52,
     afg_channels=512, knn_k=4, unified_lmk_dim=256, gaze_eye_dim=256, gaze_eye_roi_size=4, gaze_eye_box_frac=0.18,
@@ -61,7 +63,7 @@ def _mlp3(i, h, o):
 
 
 class AFG(nn.Module):
-    """AU ごとの特徴。py-feat の ``AFG`` と同じ重み（heads.N.0 = conv, heads.N.1 = BN）を読み、``fuse()`` で 1 個の conv に。"""
+    """Per-AU features. Loads the same weights as py-feat's ``AFG`` (heads.N.0 = conv, heads.N.1 = BN); ``fuse()`` -> one conv."""
 
     def __init__(self, ch: int, n_au: int):
         super().__init__()
@@ -112,7 +114,8 @@ class FGG(nn.Module):
 class SCHead(nn.Module):
     def __init__(self, n_au: int, ch: int):
         super().__init__()
-        # py-feat と同じ初期化（0 にすると relu の勾配が 0 で学習が進まない。教師から写せない幅の生徒で問題になる）
+        # same init as py-feat (with 0, relu gradients are 0 and training stalls; matters for students whose width
+        # cannot be copied from the teacher)
         self.s = nn.Parameter(torch.randn(n_au, ch) * 0.02)
 
     def forward(self, h):
@@ -140,7 +143,7 @@ class PoseHead(nn.Module):
 
 
 class _MeshFusion(nn.Module):
-    """``cat(LN(GAP), LN(Linear(mesh_xy)))``（py-feat の UnifiedFeatures と BlendshapeHead の前段）。"""
+    """``cat(LN(GAP), LN(Linear(mesh_xy)))`` (py-feat's UnifiedFeatures and the front of BlendshapeHead)."""
 
     def __init__(self, in_ch: int, lmk_dim: int = 256):
         super().__init__()
@@ -149,7 +152,7 @@ class _MeshFusion(nn.Module):
         self.norm_lmk = nn.LayerNorm(lmk_dim)
 
     def fuse(self, gap, mesh):
-        # fp16 では proj_lmk の出力が大きいとあふれて LayerNorm が NaN になる（学習の初め）ので、ここは fp32 で
+        # in fp16, large proj_lmk outputs overflow and LayerNorm gives NaN (early in training), so use fp32 here
         mesh_xy = mesh[:, :, :2].reshape(mesh.shape[0], N_MESH * 2).float()
         with torch.autocast(mesh.device.type, enabled=False):
             lmk = self.norm_lmk(self.proj_lmk(mesh_xy))
@@ -194,12 +197,12 @@ class EyeROIEncoder(nn.Module):
 
     def forward(self, feat, mesh01):
         B = feat.shape[0]
-        # 目尻・目頭の中点を中心にした正方形（左右の目を 1 回の roi_align にまとめる。py-feat は左右で 2 回）
+        # square centered at the midpoint of the eye corners (both eyes in one roi_align; py-feat calls it twice)
         mesh_px = mesh01[:, :, :2].detach() * self.image_size
-        c = mesh_px[:, self.corner_idx.view(-1), :].view(B, 2, 2, 2).mean(dim=2)      # [B, 2(目), 2(xy)]
+        c = mesh_px[:, self.corner_idx.view(-1), :].view(B, 2, 2, 2).mean(dim=2)      # [B, 2(eye), 2(xy)]
         idx = torch.arange(B, device=feat.device, dtype=c.dtype).view(B, 1, 1).expand(B, 2, 1)
         boxes = torch.cat([idx, c - self.half, c + self.half], dim=-1)                 # [B, 2, 5]
-        boxes = boxes.transpose(0, 1).reshape(2 * B, 5)                                  # 左の目 B 個 → 右の目 B 個
+        boxes = boxes.transpose(0, 1).reshape(2 * B, 5)                                  # B left eyes -> B right eyes
         r = roi_align(feat, boxes.to(feat.dtype), output_size=self.roi_size, spatial_scale=self.spatial_scale,
                       aligned=True)
         r = self.norm(self.proj(self.enc(r).flatten(1)))
@@ -219,7 +222,7 @@ def rodrigues(rvec):
 
 
 class GazeHead(nn.Module):
-    """py-feat GazeHeadV26（eye ROI・6D の頭部姿勢・L2CS 型の 180 ビン）の推論の経路。"""
+    """Inference path of py-feat GazeHeadV26 (eye ROI, 6D head pose, L2CS-style 180 bins)."""
 
     def __init__(self, in_dim: int, n_bins: int, lo_deg: float, hi_deg: float):
         super().__init__()
@@ -240,11 +243,11 @@ class GazeHead(nn.Module):
 
 
 class MultitaskV28(nn.Module):
-    """入力 ``[B,3,224,224]``（ImageNet の正規化済み）→ dict（py-feat の MEGraphAUv2.forward の出力の推論に使う部分）。"""
+    """Input ``[B,3,224,224]`` (ImageNet-normalized) -> dict (the inference part of py-feat's MEGraphAUv2.forward output)."""
 
     def __init__(self, cfg: dict | None = None, pretrained_backbone: bool = False, drop_path_rate: float = 0.0):
-        """``cfg`` で ``V28_CONFIG`` を上書きする。``backbone`` を timm の別のモデル（例 ``convnextv2_atto.fcmae_ft_in1k``）
-        にすると、同じ頭を持つ軽いモデル（蒸留の生徒）になる。"""
+        """``cfg`` overrides ``V28_CONFIG``. Setting ``backbone`` to another timm model
+        (e.g. ``convnextv2_atto.fcmae_ft_in1k``) gives a lighter model with the same heads (a distillation student)."""
         super().__init__()
         c = dict(V28_CONFIG, **(cfg or {}))
         self.cfg = c
@@ -273,13 +276,14 @@ class MultitaskV28(nn.Module):
 
     def forward(self, x, with_gaze: bool = True, with_blendshapes: bool = True, gaze_logits: bool = False,
                 return_feats: bool = False):
-        """``return_feats=True`` で各頭への入力のベクトルも返す（顔の特徴抽出器の (2) 用）:
-        ``feat_c5``（backbone の最後の段の空間平均、表情・VA・視線の頭へ）・``feat_gx``（proj の空間平均、メッシュ・姿勢・
-        ブレンドシェイプの頭へ）・``feat_eye``（左右の目の ROI の特徴、視線の頭へ）。"""
+        """With ``return_feats=True``, also return the input vectors to each head (for (2) of the face feature
+        extractor): ``feat_c5`` (spatial mean of the last backbone stage, to the expression, VA and gaze heads),
+        ``feat_gx`` (spatial mean of proj, to the mesh, pose and blendshape heads), ``feat_eye`` (left/right eye ROI
+        features, to the gaze head)."""
         c4, c5 = self.backbone(x)
         X = self.proj(c5)
         gX = X.mean(dim=(-2, -1))
-        mesh = self.lmk(gX)                              # [B,478,3]、チップ上で 0〜1
+        mesh = self.lmk(gX)                              # [B,478,3], 0-1 on the chip
         pose = self.pose(gX)                             # [B,6]
         p_au = self.sc(self.fgg(self.afg(X)))            # [B,20]
         c5_gap = c5.mean(dim=(-2, -1))

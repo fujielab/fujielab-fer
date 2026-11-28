@@ -1,4 +1,4 @@
-"""fujielab-fer: 顔表情認識モジュール（py-feat Detectorv2 multitask v28 を軸にした高速版）。
+"""fujielab-fer: facial expression recognition (a fast implementation built around py-feat Detectorv2 multitask v28).
 
     from fujielab_fer import FaceExpressionRecognizer
     fer = FaceExpressionRecognizer()

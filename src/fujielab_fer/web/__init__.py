@@ -1,1 +1,1 @@
-"""Web UI のデモ（``fujielab-fer-web``）。"""
+"""Web UI demo (``fujielab-fer-web``)."""

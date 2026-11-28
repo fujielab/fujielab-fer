@@ -1,13 +1,15 @@
-"""顔の特徴の時系列のモデル（すべて因果的: 時刻 t の出力は t までの入力だけで決まる）。
+"""Time-series models for face features (all causal: the output at time t depends only on inputs up to t).
 
-- ``TDNNEncoder``: (3) 因果的な dilated 1D-CNN。25 Hz → 25 Hz、過去 約 5 秒を見る
-- ``FaceCodec``: (4b) Mimi 型。25 Hz →（因果的な畳み込み・間引き）12.5 Hz → 因果的な Transformer → RVQ →
-  因果的な Transformer →（2 倍に戻す）25 Hz の (1) を復元。トークン k は入力のフレーム 2k+1 までで決まり、
-  フレーム 2k・2k+1 の復元に使う（遅れ 1 フレーム = 40 ms）
-- ``FaceHubert``: (4a) HuBERT 型。隠したトークンの単位（k-means の番号）を当てる。因果版と双方向版
-- ``SpeakerAdversary``: 窓の平均から話者を当てる識別器。勾配反転で、符号化の側は話者を当てられないように学習する
+- ``TDNNEncoder``: (3) causal dilated 1D-CNN. 25 Hz -> 25 Hz, sees about 5 s of the past
+- ``FaceCodec``: (4b) Mimi-style. 25 Hz -> (causal conv + downsampling) 12.5 Hz -> causal Transformer -> RVQ ->
+  causal Transformer -> (upsample x2) reconstruct (1) at 25 Hz. Token k depends on input frames up to 2k+1 and
+  is used to reconstruct frames 2k and 2k+1 (1-frame delay = 40 ms)
+- ``FaceHubert``: (4a) HuBERT-style. Predicts the units (k-means indices) of masked tokens. Causal and bidirectional
+  variants
+- ``SpeakerAdversary``: discriminator predicting the speaker from a window mean. Via gradient reversal, the encoder
+  side learns to make the speaker unpredictable
 
-正規化はすべてその時刻の中だけ（LayerNorm）で、時間方向の統計を使わない（因果性を壊さない）。
+All normalization is within each time step (LayerNorm); no statistics over time are used (preserves causality).
 """
 
 from __future__ import annotations
@@ -17,13 +19,13 @@ import torch.nn.functional as F
 from torch import nn
 
 
-# ============================================================ 部品
+# ============================================================ building blocks
 class CausalConv1d(nn.Conv1d):
-    """左だけを詰める 1 次元の畳み込み（[B,C,T] → [B,C',T/stride]）。"""
+    """1D convolution with left-only padding ([B,C,T] -> [B,C',T/stride])."""
 
     def __init__(self, cin, cout, k, dilation=1, stride=1):
         super().__init__(cin, cout, k, stride=stride, dilation=dilation)
-        # 出力 j の窓の最後が入力の stride·j + stride − 1 になるように（未来を見ず、長さはちょうど T/stride）
+        # so that the window of output j ends at input stride*j + stride - 1 (no future, length exactly T/stride)
         self.left = (k - 1) * dilation - (stride - 1)
 
     def forward(self, x):
@@ -31,7 +33,7 @@ class CausalConv1d(nn.Conv1d):
 
 
 class ChanLN(nn.Module):
-    """[B,C,T] の各時刻でチャネル方向に LayerNorm（因果的）。"""
+    """LayerNorm over channels at each time step of [B,C,T] (causal)."""
 
     def __init__(self, c):
         super().__init__()
@@ -65,8 +67,8 @@ class GradReverse(torch.autograd.Function):
 
 
 class SpeakerAdversary(nn.Module):
-    """[B,T,D]（valid [B,T]）→ 窓の平均 → 話者の logit。``lam`` > 0 なら勾配を反転して符号化の側へ返す、0 なら返さない、
-    None ならそのまま返す（confusion の損失用）。"""
+    """[B,T,D] (valid [B,T]) -> window mean -> speaker logits. If ``lam`` > 0, the gradient is reversed and passed back
+    to the encoder side; if 0, it is not passed back; if None, it is passed back as is (for the confusion loss)."""
 
     def __init__(self, d, n_spk, hidden=512):
         super().__init__()
@@ -83,9 +85,9 @@ class SpeakerAdversary(nn.Module):
         return self.mlp(torch.cat([mu, sd], -1))
 
 
-# ============================================================ (3) 時間の符号化器
+# ============================================================ (3) temporal encoder
 class TDNNEncoder(nn.Module):
-    """因果的な dilated 1D-CNN。入力 [B,T,in_dim] → [B,T,out_dim]。受容野 = 1 + (k-1)·Σdilation フレーム。"""
+    """Causal dilated 1D-CNN. Input [B,T,in_dim] -> [B,T,out_dim]. Receptive field = 1 + (k-1)*sum(dilation) frames."""
 
     def __init__(self, in_dim=87, hidden=256, out_dim=128, k=3, dilations=(1, 2, 4, 8, 16, 1, 2, 4, 8, 16),
                  dropout=0.1):
@@ -100,7 +102,7 @@ class TDNNEncoder(nn.Module):
 
 
 class APCHeads(nn.Module):
-    """符号化の出力から、現在と未来（k フレーム先）の (1) を予測する頭（自己教師あり: 自己回帰的な予測符号化）。"""
+    """Head predicting the current and future (k frames ahead) (1) from the encoder output (self-supervised: autoregressive predictive coding)."""
 
     def __init__(self, d, out_dim, shifts=(0, 1, 2, 4, 8)):
         super().__init__()
@@ -108,7 +110,7 @@ class APCHeads(nn.Module):
         self.heads = nn.ModuleList([nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, out_dim)) for _ in shifts])
 
     def loss(self, e, x, valid):
-        """e [B,T,d]・x [B,T,D]（目標）・valid [B,T] → (損失, {shift: 損失})。"""
+        """e [B,T,d], x [B,T,D] (target), valid [B,T] -> (loss, {shift: loss})."""
         tot, parts = 0.0, {}
         for k, h in zip(self.shifts, self.heads):
             p = h(e[:, :e.shape[1] - k])
@@ -119,11 +121,12 @@ class APCHeads(nn.Module):
         return tot / len(self.shifts), parts
 
 
-# ============================================================ (4b) Mimi 型
+# ============================================================ (4b) Mimi-style
 class ResidualVQ(nn.Module):
-    """残差のベクトル量子化（EMA でコードブックを更新、使われないコードは入力から取り直す）。
+    """Residual vector quantization (codebooks updated by EMA; unused codes are re-initialized from inputs).
 
-    学習のときは、使うコードブックの数を一様に 1〜n_q から選ぶ（quantizer dropout。後からビットレートを選べる）。
+    During training, the number of codebooks used is drawn uniformly from 1-n_q (quantizer dropout; lets the bitrate
+    be chosen afterwards).
     """
 
     def __init__(self, dim, n_q=8, K=256, decay=0.99, eps=1e-5, threshold_dead=1.0):
@@ -145,7 +148,7 @@ class ResidualVQ(nn.Module):
         self.inited[q] = True
 
     def forward(self, z, n_q: int | None = None, mask=None):
-        """z [B,T,dim] → (量子化 [B,T,dim], codes [B,T,n_q], commitment の損失)。mask [B,T] は EMA の更新に使うフレーム。"""
+        """z [B,T,dim] -> (quantized [B,T,dim], codes [B,T,n_q], commitment loss). mask [B,T]: frames used for the EMA update."""
         B, T, D = z.shape
         n_q = n_q or self.n_q
         flat = z.reshape(-1, D)
@@ -169,7 +172,7 @@ class ResidualVQ(nn.Module):
                     cs = (self.cluster_size[q] + self.eps) / (n + self.K * self.eps) * n
                     self.embed[q].copy_(self.embed_avg[q] / cs.unsqueeze(1))
                     dead = self.cluster_size[q] < self.th
-                    if dead.any() and len(sel) > 0:          # 使われないコードは入力のベクトルから取り直す
+                    if dead.any() and len(sel) > 0:          # re-initialize unused codes from input vectors
                         r = sel[torch.randint(0, len(sel), (int(dead.sum()),), device=sel.device)]
                         self.embed[q][dead] = r
                         self.embed_avg[q][dead] = r
@@ -182,12 +185,12 @@ class ResidualVQ(nn.Module):
         return out.view(B, T, D), torch.stack(codes, -1).view(B, T, n_q), commit / n_q
 
     def decode(self, codes):
-        """codes [B,T,n] → [B,T,dim]。"""
+        """codes [B,T,n] -> [B,T,dim]."""
         return sum(F.embedding(codes[..., q], self.embed[q]) for q in range(codes.shape[-1]))
 
 
 class CausalTransformer(nn.Module):
-    """因果的な Transformer（各トークンは過去 ``window`` 個まで見る。位置は ALiBi）。[B,T,d] → [B,T,d]。"""
+    """Causal Transformer (each token sees up to ``window`` past tokens; positions via ALiBi). [B,T,d] -> [B,T,d]."""
 
     def __init__(self, d=256, layers=4, heads=4, ff=1024, window=64, dropout=0.1, causal=True):
         super().__init__()
@@ -201,8 +204,8 @@ class CausalTransformer(nn.Module):
 
     def _mask(self, T, device):
         i = torch.arange(T, device=device)
-        dist = i[:, None] - i[None, :]                                   # 何トークン前か
-        if not self.causal:                                              # 双方向（前後 window 個まで）
+        dist = i[:, None] - i[None, :]                                   # how many tokens back
+        if not self.causal:                                              # bidirectional (up to window tokens each way)
             dist = dist.abs()
         allowed = (dist >= 0) & (dist < self.window)
         bias = -self.slopes.to(device)[:, None, None] * dist.clamp_min(0)[None].float()
@@ -210,12 +213,12 @@ class CausalTransformer(nn.Module):
         return bias                                                       # [heads,T,T]
 
     def forward(self, x, return_layers: bool = False):
-        """``return_layers``: 各層の出力のリストも返す（HuBERT の 2 回目の目標のクラスタリング用）。"""
+        """``return_layers``: also return the list of per-layer outputs (for clustering the 2nd-iteration HuBERT targets)."""
         B, T, _ = x.shape
         mask = self._mask(T, x.device).repeat(B, 1, 1)                   # [B*heads,T,T]
         hs = []
-        # 推論（eval・autocast なし）の「速い経路」は、頭ごとのマスク [B*heads,T,T]（ALiBi）を正しく扱わない
-        # （PyTorch 2.8〜2.14 で確認。復元の相関が 0.76 → 0.59 に落ちる）ので、ここでは切る
+        # the inference "fast path" (eval, no autocast) does not handle per-head masks [B*heads,T,T] (ALiBi) correctly
+        # (confirmed on PyTorch 2.8-2.14; reconstruction correlation drops from 0.76 to 0.59), so disable it here
         fast = torch.backends.mha.get_fastpath_enabled()
         torch.backends.mha.set_fastpath_enabled(False)
         try:
@@ -228,20 +231,20 @@ class CausalTransformer(nn.Module):
 
 
 class FaceCodec(nn.Module):
-    """(4b) Mimi 型のトークナイザ。入力 [B,T,in_dim]（25 Hz、T は偶数）→ codes [B,T/2,n_q]（12.5 Hz）→ 復元 [B,T,out_dim]。"""
+    """(4b) Mimi-style tokenizer. Input [B,T,in_dim] (25 Hz, T even) -> codes [B,T/2,n_q] (12.5 Hz) -> reconstruction [B,T,out_dim]."""
 
     def __init__(self, in_dim=87, out_dim=86, d=256, latent=128, n_q=8, K=256, enc_layers=4, dec_layers=4,
                  window=64, dropout=0.1):
         super().__init__()
         self.inp = nn.Conv1d(in_dim, d, 1)
         self.enc_conv = nn.Sequential(ResConv(d, 3, 1, dropout), ResConv(d, 3, 2, dropout), ResConv(d, 3, 4, dropout))
-        self.down = CausalConv1d(d, d, 4, stride=2)                     # 25 → 12.5 Hz（トークン k はフレーム 2k+1 まで）
+        self.down = CausalConv1d(d, d, 4, stride=2)                     # 25 -> 12.5 Hz (token k sees up to frame 2k+1)
         self.enc_tf = CausalTransformer(d, enc_layers, 4, 4 * d, window, dropout)
         self.to_lat = nn.Linear(d, latent)
         self.rvq = ResidualVQ(latent, n_q, K)
         self.from_lat = nn.Linear(latent, d)
         self.dec_tf = CausalTransformer(d, dec_layers, 4, 4 * d, window, dropout)
-        self.up = nn.Linear(d, 2 * d)                                    # 1 トークン → 2 フレーム
+        self.up = nn.Linear(d, 2 * d)                                    # 1 token -> 2 frames
         self.dec_conv = nn.Sequential(ResConv(d, 3, 1, dropout), ResConv(d, 3, 2, dropout), ResConv(d, 3, 4, dropout))
         self.out = nn.Sequential(ChanLN(d), nn.Conv1d(d, out_dim, 1))
         self.n_q = n_q
@@ -259,7 +262,7 @@ class FaceCodec(nn.Module):
 
     def forward(self, x, n_q=None, mask_tok=None):
         z = self.encode_latent(x)
-        with torch.autocast(z.device.type, enabled=False):          # 量子化は fp32（コードブックの EMA の更新も）
+        with torch.autocast(z.device.type, enabled=False):          # quantize in fp32 (including the codebook EMA update)
             q, codes, commit = self.rvq(z.float(), n_q, mask_tok)
         return self.decode_latent(q), codes, commit, q
 
@@ -272,20 +275,21 @@ class FaceCodec(nn.Module):
         return self.decode_latent(self.rvq.decode(codes))
 
 
-# ============================================================ (4a) HuBERT 型
+# ============================================================ (4a) HuBERT-style
 class FaceHubert(nn.Module):
-    """(4a) HuBERT 型の自己教師あり学習。入力 [B,T,in_dim]（25 Hz、T は偶数）→ 特徴 [B,T/2,d]（12.5 Hz）。
+    """(4a) HuBERT-style self-supervised learning. Input [B,T,in_dim] (25 Hz, T even) -> features [B,T/2,d] (12.5 Hz).
 
-    入力のトークンの区間の一部を学習する埋め込み（``mask_emb``）に置き換え、そこの「単位」（k-means のクラスタの番号。
-    1 回目は (1) の 2 フレーム分、2 回目は 1 回目のモデルの中間層）を当てる。``causal`` なら各トークン k はフレーム 2k+1
-    まで（遅れ 1 フレーム）しか見ない（隠したところを過去だけから当てる、予測符号化に近い）。前の段は 1×1 と 2 フレームの
-    畳み込みだけにし、隠した区間の情報が畳み込みで隣のトークンに漏れるのを小さくする。
+    Some spans of input tokens are replaced by a learned embedding (``mask_emb``), and the "units" there (k-means
+    cluster indices; 1st iteration: 2 frames of (1), 2nd iteration: an intermediate layer of the 1st-iteration model)
+    are predicted. With ``causal``, each token k sees only up to frame 2k+1 (1-frame delay) (predicting masked parts
+    from the past only, close to predictive coding). The front end uses only 1x1 and 2-frame convolutions, to limit
+    leakage of masked-span information into neighboring tokens through convolution.
     """
 
     def __init__(self, in_dim=87, d=256, layers=6, n_units=256, causal=True, window=64, dropout=0.1):
         super().__init__()
         self.inp = nn.Sequential(nn.Conv1d(in_dim, d, 1), nn.GELU())
-        self.down = CausalConv1d(d, d, 4, stride=2)                      # 25 → 12.5 Hz
+        self.down = CausalConv1d(d, d, 4, stride=2)                      # 25 -> 12.5 Hz
         self.mask_emb = nn.Parameter(torch.randn(d) * 0.02)
         self.tf = CausalTransformer(d, layers, 4, 4 * d, window, dropout, causal=causal)
         self.head = nn.Linear(d, n_units)
@@ -295,7 +299,7 @@ class FaceHubert(nn.Module):
         return self.down(self.inp(x.transpose(1, 2))).transpose(1, 2)    # [B,T/2,d]
 
     def forward(self, x, mask=None, return_layers: bool = False):
-        """mask [B,T/2]（True = 隠す）→ logits [B,T/2,n_units]（と、最終層の特徴・各層の出力）。"""
+        """mask [B,T/2] (True = masked) -> logits [B,T/2,n_units] (plus final-layer features and per-layer outputs)."""
         h = self.frontend(x)
         if mask is not None:
             h = torch.where(mask.unsqueeze(-1), self.mask_emb.to(h.dtype), h)
@@ -304,13 +308,13 @@ class FaceHubert(nn.Module):
 
     @torch.no_grad()
     def features(self, x, layer: int | None = None):
-        """隠さずに通した特徴（``layer`` 番目の層の出力、None なら最終層）[B,T/2,d]。"""
+        """Features without masking (output of layer ``layer``, final layer if None) [B,T/2,d]."""
         _, z, hs = self.forward(x, return_layers=True)
         return z if layer is None else hs[layer - 1]
 
 
 def span_mask(B, T, p=0.08, span=5, device="cpu", gen=None):
-    """HuBERT 式の区間の隠し方: 各トークンを確率 ``p`` で区間の始まりにし、そこから ``span`` 個を隠す（重なってよい）。"""
+    """HuBERT-style span masking: each token starts a span with probability ``p``, and ``span`` tokens from there are masked (overlaps allowed)."""
     start = torch.rand(B, T, device=device, generator=gen) < p
     m = torch.zeros(B, T + span, dtype=torch.bool, device=device)
     for k in range(span):
@@ -319,7 +323,7 @@ def span_mask(B, T, p=0.08, span=5, device="cpu", gen=None):
 
 
 def causality_check(model, in_dim, T=64, t_cut=40, fn=None):
-    """t_cut 以降の入力を変えても、t_cut より前の出力が変わらないことを確かめる（因果性のテスト）。"""
+    """Check that changing inputs from t_cut on does not change outputs before t_cut (causality test)."""
     model.eval()
     fn = fn or (lambda x: model(x))
     x = torch.randn(1, T, in_dim)

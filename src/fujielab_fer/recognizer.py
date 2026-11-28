@@ -1,11 +1,11 @@
-"""上位の API: フレーム（BGR）→ 顔ごとの表情・valence/arousal・AU・視線・頭部姿勢・ランドマーク。
+"""High-level API: frame (BGR) -> per-face expression, valence/arousal, AUs, gaze, head pose and landmarks.
 
     from fujielab_fer import FaceExpressionRecognizer
-    fer = FaceExpressionRecognizer()          # GPU があれば GPU
+    fer = FaceExpressionRecognizer()          # GPU if available
     for face in fer(frame_bgr):
         print(face.emotion_label, face.valence, face.au["AU12"])
 
-自前の検出器があるときは ``fer(frame, boxes=[[x1, y1, x2, y2], ...])`` で検出を飛ばせる。
+If you have your own detector, ``fer(frame, boxes=[[x1, y1, x2, y2], ...])`` skips detection.
 """
 
 from __future__ import annotations
@@ -19,24 +19,26 @@ import numpy as np
 from .crop import crop_chips
 from .engine import AU_NAMES, BLENDSHAPE_NAMES, DLIB68_FROM_MP478, EMOTION_NAMES, MultitaskEngine, RawOutput
 
-# 予測したメッシュの外接矩形 → SCRFD の枠（tools/fit_mesh_to_box.py で RAF-DB・AffectNet の顔から推定）。
-# 追跡（detect_interval > 1）で、検出しないフレームの枠を前のフレームのメッシュから作るのに使う。
-# 中心のずれ（メッシュの外接矩形の長辺を 1 として）と、幅・高さの倍率の中央値（RAF-DB の 400 顔）。
-# この枠と SCRFD の枠の IoU は中央値 0.92、この枠で推論し直したときの表情の確率の差は中央値 0.02。
+# Bounding rectangle of the predicted mesh -> SCRFD box (estimated from RAF-DB and AffectNet faces with
+# tools/fit_mesh_to_box.py). Used in tracking (detect_interval > 1) to build boxes for non-detection frames from the
+# previous frame's mesh. Median center offset (relative to the long side of the mesh rectangle = 1) and median
+# width/height scales (400 RAF-DB faces).
+# Median IoU of this box with the SCRFD box is 0.92; median difference in expression probabilities when re-running
+# inference with this box is 0.02.
 MESH_TO_BOX = {"dcx": 0.0021, "dcy": -0.0613, "sw": 0.9772, "sh": 1.1578}
 
 
 @dataclass
 class FaceResult:
-    """1 顔の結果。座標はすべて入力フレームの画素。角度はラジアン。
+    """Result for one face. All coordinates are in input-frame pixels. Angles are in radians.
 
-    - ``emotion_probs``: 7 表情の確率（``EMOTION_NAMES`` の順: neutral, happy, sad, surprise, fear, disgust, anger）
-    - ``valence``・``arousal``: -1〜1
-    - ``au_probs``: 20 AU の有無の確率（``AU_NAMES`` の順）
-    - ``gaze``: (pitch, yaw)。py-feat の Fex と同じ向き（pitch は上が正、yaw は本人の右が正）
-    - ``head_pose``: (pitch, roll, yaw)。py-feat の Fex と同じ向き（pitch は上、roll・yaw は本人の右が正）
-    - ``mesh``: MediaPipe の 478 点（x, y はフレームの画素、z はチップの一辺を 1 とした奥行きの目安）
-    - ``landmarks68``: dlib の 68 点（``mesh`` から取り出したもの）
+    - ``emotion_probs``: probabilities of 7 expressions (``EMOTION_NAMES`` order: neutral, happy, sad, surprise, fear, disgust, anger)
+    - ``valence``, ``arousal``: -1 to 1
+    - ``au_probs``: occurrence probabilities of 20 AUs (``AU_NAMES`` order)
+    - ``gaze``: (pitch, yaw). Same orientation as py-feat's Fex (pitch positive up, yaw positive to the subject's right)
+    - ``head_pose``: (pitch, roll, yaw). Same orientation as py-feat's Fex (pitch positive up, roll/yaw positive to the subject's right)
+    - ``mesh``: MediaPipe 478 points (x, y in frame pixels, z a rough depth with the chip side = 1)
+    - ``landmarks68``: dlib 68 points (taken from ``mesh``)
     """
 
     box: np.ndarray
@@ -51,7 +53,7 @@ class FaceResult:
     blendshape_values: np.ndarray
     kps: np.ndarray | None = None
     track_id: int = -1
-    detected: bool = True          # False: 検出せず、前のフレームのメッシュから枠を作った
+    detected: bool = True          # False: not detected; box built from the previous frame's mesh
 
     @property
     def emotion_label(self) -> str:
@@ -74,7 +76,7 @@ class FaceResult:
         return self.mesh[DLIB68_FROM_MP478, :2]
 
     def to_dict(self, mesh: bool = False) -> dict:
-        """JSON にできる dict（他のモジュールへ送る用）。"""
+        """JSON-serializable dict (for sending to other modules)."""
         d = {"box": [float(v) for v in self.box], "score": float(self.score), "track_id": self.track_id,
              "detected": self.detected, "emotion": self.emotion, "emotion_label": self.emotion_label,
              "valence": float(self.valence), "arousal": float(self.arousal), "au": self.au,
@@ -88,7 +90,7 @@ class FaceResult:
 
 
 def decode(raw: RawOutput, boxes, scores, regions, kps=None) -> list[FaceResult]:
-    """推論器の出力（チップの座標）→ フレームの座標の :class:`FaceResult`。py-feat の Detectorv2.forward と同じ変換。"""
+    """Engine output (chip coordinates) -> :class:`FaceResult` in frame coordinates. Same conversion as py-feat's Detectorv2.forward."""
     out = []
     for i in range(len(boxes)):
         ox, oy, side = regions[i]
@@ -100,7 +102,7 @@ def decode(raw: RawOutput, boxes, scores, regions, kps=None) -> list[FaceResult]
             box=np.asarray(boxes[i], np.float64)[:4], score=float(scores[i]) if scores is not None else float("nan"),
             emotion_probs=raw.emotion[i], valence=float(raw.va[i, 0]), arousal=float(raw.va[i, 1]),
             au_probs=raw.au[i],
-            gaze=np.array([-g[1], g[0]]),                       # (pitch 上が正, yaw)
+            gaze=np.array([-g[1], g[0]]),                       # (pitch up positive, yaw)
             head_pose=np.array([-p[0], -p[2], p[1]]),           # (pitch, roll, yaw)
             mesh=mesh, blendshape_values=raw.blendshapes[i],
             kps=None if kps is None else kps[i]))
@@ -108,7 +110,7 @@ def decode(raw: RawOutput, boxes, scores, regions, kps=None) -> list[FaceResult]
 
 
 def mesh_to_box(mesh: np.ndarray) -> np.ndarray:
-    """フレームの座標のメッシュ → SCRFD に相当する枠（追跡用）。"""
+    """Mesh in frame coordinates -> SCRFD-equivalent box (for tracking)."""
     x0, y0 = mesh[:, 0].min(), mesh[:, 1].min()
     x1, y1 = mesh[:, 0].max(), mesh[:, 1].max()
     w, h = x1 - x0, y1 - y0
@@ -136,21 +138,22 @@ class _Track:
 
 
 class FaceExpressionRecognizer:
-    """検出（SCRFD）→ 切り出し → py-feat v28 → フレームの座標、をまとめたもの。
+    """Detection (SCRFD) -> cropping -> py-feat v28 -> frame coordinates, all in one.
 
     Args:
-        device: "cuda"・"cuda:1"・"cpu"
-        det_size: 検出器の入力の一辺（640 = ベンチマークと同じ。カメラの前の大きな顔なら 320 で十分速い）
-        det_thresh: 検出のスコアの閾値
-        max_faces: 顔の数の上限（0 = 無制限。大きい順に残す）
-        detect_interval: 何フレームに 1 回検出するか（1 = 毎フレーム）。間のフレームは前のフレームで予測した
-            メッシュから枠を作って追跡する（検出の分だけ速い。新しく現れた顔は次の検出まで出ない）
-        box_smoothing: 枠の EMA の係数（今のフレームの重み。0 = なし、例 0.6）。静止した顔での揺れを抑える
-        output_smoothing: 表情・VA・AU などの出力の EMA の係数（今のフレームの重み。0 = なし）
-        compile: 表情のモデルに torch.compile を使う（CUDA の既定は True。初回に十数秒〜1 分半かかる）
-        with_gaze / with_blendshapes: 視線・ブレンドシェイプを出すか（False にすると少し速い）
-        max_batch: 一度に推論する顔の数
-        weights / det_weights: 重みのパス（省略時は自動で取得）
+        device: "cuda", "cuda:1", "cpu"
+        det_size: detector input side (640 = same as the benchmark; for large faces in front of a camera, 320 is fast enough)
+        det_thresh: detection score threshold
+        max_faces: max number of faces (0 = unlimited; the largest are kept)
+        detect_interval: run detection once every this many frames (1 = every frame). Frames in between are tracked
+            with boxes built from the mesh predicted on the previous frame (faster by the detection cost; newly
+            appearing faces show up only at the next detection)
+        box_smoothing: EMA coefficient for boxes (weight of the current frame; 0 = none, e.g. 0.6). Reduces jitter on still faces
+        output_smoothing: EMA coefficient for outputs such as expression, VA and AUs (weight of the current frame; 0 = none)
+        compile: use torch.compile for the expression model (default True on CUDA; first run takes ~10 s to 1.5 min)
+        with_gaze / with_blendshapes: whether to output gaze / blendshapes (False is slightly faster)
+        max_batch: number of faces inferred at once
+        weights / det_weights: paths to the weights (downloaded automatically if omitted)
     """
 
     def __init__(self, device: str | None = None, det_size: int = 640, det_thresh: float = 0.5, max_faces: int = 0,
@@ -183,26 +186,27 @@ class FaceExpressionRecognizer:
             self.warmup()
 
     def warmup(self):
-        """torch.compile・CUDA Graph・検出器の準備を先に済ませる。"""
+        """Prepare torch.compile, CUDA Graph and the detector ahead of time."""
         self.engine.warmup()
         self.detector.detect(np.zeros((480, 640, 3), np.uint8))
 
     # ------------------------------------------------------------------
     def reset(self):
-        """追跡の状態を消す（別の動画に切り替えるとき）。"""
+        """Clear the tracking state (when switching to another video)."""
         self._tracks, self._frame_no = [], 0
 
     def session(self, **overrides) -> FaceExpressionRecognizer:
-        """モデル・検出器を共有し、追跡・平滑化の状態だけを別に持つ複製（複数のカメラ・接続を 1 つのモデルで）。
+        """A copy that shares the model and detector but has its own tracking/smoothing state (multiple cameras or
+        connections with one model).
 
-        ``overrides`` で ``detect_interval``・``box_smoothing``・``output_smoothing``・``max_faces`` を変えられる。
-        推論器はロックで直列化されるので、別のスレッドから同時に呼んでもよい。
+        ``overrides`` can change ``detect_interval``, ``box_smoothing``, ``output_smoothing`` and ``max_faces``.
+        The engine is serialized by a lock, so it is safe to call concurrently from different threads.
         """
         s = copy.copy(self)
         s._tracks, s._next_id, s._frame_no, s.timings = [], 0, 0, {}
         for k, v in overrides.items():
             if k not in ("detect_interval", "box_smoothing", "output_smoothing", "max_faces"):
-                raise TypeError(f"session() に渡せない引数: {k}")
+                raise TypeError(f"invalid argument for session(): {k}")
             setattr(s, k, max(1, int(v)) if k == "detect_interval" else v)
         return s
 
@@ -211,7 +215,7 @@ class FaceExpressionRecognizer:
         return boxes, scores, kps
 
     def analyze_boxes(self, frame: np.ndarray, boxes, scores=None, kps=None) -> list[FaceResult]:
-        """与えた枠（xyxy）の顔だけを推定する（検出・追跡なし）。"""
+        """Estimate only the faces in the given boxes (xyxy) (no detection or tracking)."""
         boxes = np.asarray(boxes, np.float64).reshape(-1, 4) if len(boxes) else np.zeros((0, 4))
         if len(boxes) == 0:
             return []
@@ -224,7 +228,7 @@ class FaceExpressionRecognizer:
         return decode(raw, boxes, scores, regions, kps)
 
     def __call__(self, frame: np.ndarray, boxes=None) -> list[FaceResult]:
-        """1 フレームを処理する。``boxes`` を与えると検出・追跡をせずにその枠を使う。"""
+        """Process one frame. If ``boxes`` is given, use those boxes without detection or tracking."""
         if boxes is not None:
             return self.analyze_boxes(frame, boxes)
         t0 = time.perf_counter()
@@ -248,9 +252,9 @@ class FaceExpressionRecognizer:
         self.timings["total"] = (time.perf_counter() - t0) * 1000
         return faces
 
-    # ------------------------------------------------------------------ 追跡
+    # ------------------------------------------------------------------ tracking
     def _associate(self, boxes, run_det):
-        """検出した枠を前のフレームの顔と IoU で対応づけ、ID を振る。枠の EMA もここで掛ける。"""
+        """Match detected boxes to the previous frame's faces by IoU and assign IDs. Box EMA is also applied here."""
         if not run_det:
             return [t.tid for t in self._tracks], boxes
         tids, out = [], np.array(boxes, np.float64).copy()

@@ -1,13 +1,18 @@
-"""Web デモの「動画」の入力: 研究室のコーパスから選んだ対話の動画を、ブラウザで再生できる形に変換して置く。
+"""Video input for the web demo: dialogue videos picked from the lab's corpora, converted to a browser-playable form.
 
-- MHHS 人同士: ``final/<名前>_face.mp4``（2 人の顔が左右に並ぶ、音声付き）
-- MHHS 人とシステム: ``final/<名前>.mp4``（左がエージェント、右が人）
-- Tabidachi: ``processed/mp4/<id>.mp4``（Zoom の画面。大人・高齢者・子どもから 1 本ずつ）
-- Seamless（評価の分割）: 同じ会話（S・I が同じ）の 2 人の動画（縦長なら上の 55%。全身が映るため）を左右に並べ、音声を混ぜる
+- MHHS human-human: ``final/<name>_face.mp4`` (the two faces side by side, with audio)
+- MHHS human-system: ``final/<name>.mp4`` (agent on the left, human on the right)
+- Tabidachi: ``processed/mp4/<id>.mp4`` (Zoom screen; one each from adult, elderly and child speakers)
+- Seamless (evaluation split): the two participants of the same conversation (same S and I) side by side (top 55% if
+  the video is portrait, since it shows the whole body), with the audio mixed
 
-変換: 先頭から ``start`` 秒の位置の ``duration`` 秒を、H.264（8 bit、yuv420p）・高さ 720・AAC にする（Seamless は 10 bit で
-ブラウザが再生できないため。大きな動画を送らないためでもある）。結果は ``cache_dir/<id>.mp4``（作り直さない）。
-変換は裏のスレッドで行い、状態（ready・preparing・error）を返す。コーパスのある共有ストレージが見えないマシンでは空の一覧になる。
+Conversion: ``duration`` seconds starting at ``start`` seconds, to H.264 (8 bit, yuv420p), height 720, AAC (Seamless is
+10 bit, which browsers cannot play; this also avoids sending large videos). The result is ``cache_dir/<id>.mp4`` (never
+rebuilt). Conversion runs in background threads and reports a state (ready, preparing, error). On machines that cannot
+see the shared storage holding the corpora, the list is empty.
+
+The Japanese strings below are display data for the UI's Japanese mode (``corpus_ja`` / ``title``) and a value of the
+corpus metadata (``ACCEPTED``); English counterparts are sent as ``corpus_en`` / ``title_en``.
 """
 
 from __future__ import annotations
@@ -25,11 +30,15 @@ from pathlib import Path
 MHHS = Path("/autofs/diamond5/share/corpus/MHHS")
 TABIDACHI = Path("/autofs/diamond3/share/corpus/Tabidachi")
 SEAMLESS = Path("/autofs/diamond5/share/corpus/seamless_interaction/raw/naturalistic")
+# Corpus display names (Japanese for the UI's Japanese mode, English otherwise)
 CORPUS_JA = {"mhhs_hh": "MHHS 人同士", "mhhs_hs": "MHHS 人とシステム", "tabidachi": "Tabidachi", "seamless": "Seamless"}
+CORPUS_EN = {"mhhs_hh": "MHHS human-human", "mhhs_hs": "MHHS human-system", "tabidachi": "Tabidachi",
+             "seamless": "Seamless"}
+ACCEPTED = "採用"    # value of the ``verdict`` column of MHHS ``sessions.tsv`` for usable sessions
 
 
 def discover(n_per: int = 3) -> list[dict]:
-    """コーパスごとに ``n_per`` 本（決まった選び方）。{"id", "corpus", "title", "inputs": [パス]}。"""
+    """``n_per`` videos per corpus (deterministic). {"id", "corpus", "title" (ja), "title_en", "inputs": [paths]}."""
     out: list[dict] = []
     try:
         out += _mhhs(n_per)
@@ -47,7 +56,8 @@ def discover(n_per: int = 3) -> list[dict]:
 
 
 def _mhhs(n_per):
-    rows = [r for r in csv.DictReader(open(MHHS / "sessions.tsv"), delimiter="\t") if r["verdict"] == "採用"]
+    with open(MHHS / "sessions.tsv", encoding="utf-8") as fh:
+        rows = [r for r in csv.DictReader(fh, delimiter="\t") if r["verdict"] == ACCEPTED]
     out = []
     hh = [r for r in rows if r["type"] == "human-human"]
     hs = [r for r in rows if r["type"] != "human-human"]
@@ -55,23 +65,25 @@ def _mhhs(n_per):
         f = MHHS / r["name"] / "final" / f"{r['name']}_face.mp4"
         if f.exists():
             out.append({"id": r["name"], "corpus": "mhhs_hh", "title": f"{r['name']}（{r['L']}・{r['R']}）",
-                        "inputs": [str(f)]})
+                        "title_en": f"{r['name']} ({r['L']}, {r['R']})", "inputs": [str(f)]})
     for r in _spread(hs, n_per):
         f = MHHS / r["name"] / "final" / f"{r['name']}.mp4"
         if f.exists():
-            out.append({"id": r["name"], "corpus": "mhhs_hs", "title": f"{r['name']}（{r['R']}）", "inputs": [str(f)]})
+            out.append({"id": r["name"], "corpus": "mhhs_hs", "title": f"{r['name']}（{r['R']}）",
+                        "title_en": f"{r['name']} ({r['R']})", "inputs": [str(f)]})
     return out
 
 
 def _tabidachi(n_per):
     files = sorted(glob.glob(str(TABIDACHI / "processed" / "mp4" / "*.mp4")))
-    groups = {"1": "大人", "2": "高齢者", "3": "子ども"}
+    groups = {"1": ("大人", "adult"), "2": ("高齢者", "elderly"), "3": ("子ども", "child")}   # (ja, en)
     out = []
-    for g, ja in groups.items():                         # 話者の層ごとに同じ数（最低 1 本）
+    for g, (ja, en) in groups.items():                   # the same number per speaker group (at least 1)
         fs = [f for f in files if Path(f).name.startswith(g)]
         for f in _spread(fs, max(1, n_per // len(groups))):
             sid = Path(f).stem
-            out.append({"id": f"tabidachi_{sid}", "corpus": "tabidachi", "title": f"{sid}（{ja}）", "inputs": [f]})
+            out.append({"id": f"tabidachi_{sid}", "corpus": "tabidachi", "title": f"{sid}（{ja}）",
+                        "title_en": f"{sid} ({en})", "inputs": [f]})
     return out
 
 
@@ -85,19 +97,19 @@ def _seamless(n_per):
     out = []
     for k in _spread(keys, n_per):
         fs = sorted(pairs[k], key=lambda p: Path(p).name)
-        out.append({"id": f"seamless_{k}", "corpus": "seamless", "title": k, "inputs": fs})
+        out.append({"id": f"seamless_{k}", "corpus": "seamless", "title": k, "title_en": k, "inputs": fs})
     return out
 
 
 def _spread(items, n):
-    """並びの全体から等間隔に n 個（先頭のセッションばかりにならないように）。"""
+    """n items evenly spaced over the whole list (so they are not all from the first sessions)."""
     if len(items) <= n:
         return list(items)
     return [items[int(i * len(items) / n)] for i in range(n)]
 
 
 class SampleStore:
-    """サンプルの一覧と、変換（裏のスレッド、同時に ``workers`` 本）の状態。"""
+    """The list of samples and the state of their conversion (background threads, ``workers`` at a time)."""
 
     def __init__(self, cache_dir: str | Path, n_per: int = 3, start: float = 60.0, duration: float = 180.0,
                  workers: int = 2):
@@ -117,7 +129,8 @@ class SampleStore:
         return self.dir / f"{sid}.mp4"
 
     def listing(self) -> list[dict]:
-        return [{"id": s["id"], "corpus": s["corpus"], "corpus_ja": CORPUS_JA[s["corpus"]], "title": s["title"],
+        return [{"id": s["id"], "corpus": s["corpus"], "corpus_ja": CORPUS_JA[s["corpus"]],
+                 "corpus_en": CORPUS_EN[s["corpus"]], "title": s["title"], "title_en": s.get("title_en", s["title"]),
                  "state": self.state.get(s["id"], "none"), "error": self.error.get(s["id"])}
                 for s in self.items.values()]
 
@@ -143,10 +156,11 @@ class SampleStore:
         cmd = ["ffmpeg", "-v", "error", "-y"]
         for f in s["inputs"]:
             cmd += ["-ss", str(self.start), "-t", str(self.duration), "-i", f]
-        # 画素を正方形に直す（Seamless の V01 は 2160×2160 の画素を縦横比 9:16 で表示する動画）
+        # make pixels square (Seamless V01 stores 2160x2160 pixels displayed at a 9:16 aspect ratio)
         square = "scale='trunc(iw*sar/2)*2':ih,setsar=1,"
-        if len(s["inputs"]) == 2:          # 2 人を左右に並べ、音声を混ぜる
-            # Seamless は全身が映る縦長の動画が多いので、縦長なら上の 55%（顔が入る）だけにして顔を大きくする
+        if len(s["inputs"]) == 2:          # put the two people side by side and mix the audio
+            # Seamless videos are often portrait and show the whole body: keep only the top 55% (with the face)
+            # when portrait, to make the face larger
             top = "crop=iw:'if(gt(ih,iw),ih*0.55,ih)':0:0," if s["corpus"] == "seamless" else ""
             fc = (f"[0:v]{square}{top}scale=-2:720,setsar=1[a];[1:v]{square}{top}scale=-2:720,setsar=1[b];"
                   "[a][b]hstack=inputs=2[v];[0:a][1:a]amix=inputs=2:normalize=0[au]")

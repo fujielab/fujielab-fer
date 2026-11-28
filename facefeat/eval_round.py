@@ -1,15 +1,18 @@
-"""符号化のしかた（特徴の名前）ごとに、学習に使っていない話者で「情報が残っているか」と「個人性が漏れていないか」を測る。
+"""For each encoding (feature name), measure on speakers unseen in training whether information is retained and
+whether identity leaks.
 
     python facefeat/eval_round.py --feats paraling_t,paraling_t_rb60,enc:<runs>/codec_t,enc:<runs>/codec_t@2
 
-- 復元: 特徴（25 Hz）から (1) の正規化したベクトル（基準を引かない元の値）を線形（リッジ回帰）に復元する。検証の分割で
-  当てはめ、評価の分割で群ごとの相関を測る（5 フレームおき、顔があるフレーム）。``rb`` の特徴も元の値を当てるので、
-  基準の引き算で消えた「状態」の情報の分だけ下がる。
-- 個人性: 2 秒の窓の平均から話者を当てる（probe_identity.py と同じやり方）。MHHS の検証・評価の 12 人（別のセッション）と
-  Seamless の評価の 97 人（別の会話）。偶然の正解率は 1/12・1/97。
+- Reconstruction: linearly (ridge) reconstruct the normalized (1) vector (original values without baseline
+  subtraction) from the feature (25 Hz). Fit on the val split, measure per-group correlation on the test split (every
+  5th frame, frames with a face). ``rb`` features also predict the original values, so they score lower by the
+  "state" information removed by baseline subtraction.
+- Identity: predict the speaker from the mean over a 2 s window (same method as probe_identity.py). The 12 val/test
+  people of MHHS (different sessions) and the 97 test people of Seamless (different conversations). Chance accuracy
+  is 1/12 and 1/97.
 
-特徴の名前は probe_identity.py と同じ。``enc:<run>@k`` は、codec なら使うコードブックの数、hubert なら層の番号。
-結果は ``--out``（jsonl）に足していく。
+Feature names are the same as in probe_identity.py. In ``enc:<run>@k``, k is the number of codebooks for codec and
+the layer index for hubert. Results are appended to ``--out`` (jsonl).
 """
 
 from __future__ import annotations
@@ -60,7 +63,7 @@ def target(f, m):
 
 
 def speaker_probe(W):
-    """W: {(コーパス, 話者): [(セッション, 窓 [n,d])]} → 正解率（話者ごとに最後のセッションを評価に）。"""
+    """W: {(corpus, speaker): [(session, windows [n,d])]} -> accuracy (the last session of each speaker is held out)."""
     from sklearn.decomposition import PCA
     from sklearn.linear_model import LogisticRegression
     from sklearn.pipeline import make_pipeline
@@ -82,7 +85,8 @@ def speaker_probe(W):
 
 
 def self_decode(run, n_q, files):
-    """codec 自身の復号器で戻したものと、モデルの入力（rb の版は基準を引いた値）との相関（評価の分割）。"""
+    """Correlation between the output of the codec's own decoder and the model input (baseline-subtracted values for the
+    rb versions) (test split)."""
     import encoders
 
     P, Y = [], []

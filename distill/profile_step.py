@@ -1,4 +1,4 @@
-"""学習の 1 ステップの内訳（復号＋拡張・教師・生徒の forward/backward）を測る。
+"""Measure the breakdown of one training step (decode + augmentation, teacher, student forward/backward).
 
     CUDA_VISIBLE_DEVICES=1 python distill/profile_step.py --data ... --teacher ... --backbone ... --bs 128
 """
@@ -58,8 +58,9 @@ def main():
     tot = sum(np.median(v) for v in T.values())
     print(f"{a.backbone} afg{a.afg_channels} bs{a.bs} compile={a.compile}: "
           + ", ".join(f"{k} {np.median(v):.0f} ms" for k, v in T.items())
-          + f" → {a.bs / tot * 1000:.0f} img/s（読み込みを別スレッドにすれば {a.bs / (tot - np.median(T['read'])) * 1000:.0f}）"
-          + f"、GPU メモリの最大 {torch.cuda.max_memory_allocated() / 2**30:.1f} GB")
+          + f" -> {a.bs / tot * 1000:.0f} img/s ({a.bs / (tot - np.median(T['read'])) * 1000:.0f} with reading in a separate "
+          + "thread)"
+          + f", peak GPU memory {torch.cuda.max_memory_allocated() / 2**30:.1f} GB")
 
 
 if __name__ == "__main__":

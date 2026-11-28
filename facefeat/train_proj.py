@@ -1,12 +1,13 @@
-"""(2) 頭への入力のベクトル（c5・gX・目）から、個人性を消した埋め込みへの射影を学習する。
+"""(2) Learn a projection from the head-input vectors (c5, gX, eye) to an identity-removed embedding.
 
     python facefeat/train_proj.py --model t --out <runs>/proj_t
 
-頭への入力（教師なら 768 + 512 + 512 = 1792 次元）は顔の見た目をそのまま含み、話者をほぼ完全に当てられる。
-フレームごとの MLP（→ 128 次元）を、
-- (1) の正規化したベクトル（表情・VA・AU・ブレンドシェイプ・頭の回転・視線）を線形に復元できる（L1）
-- 2 秒の窓の平均・標準偏差から話者を当てられない（勾配反転の敵）
-ように学習する。データは各ファイルから 2 秒の窓を無作為に取り出して RAM に置く。
+The head inputs (768 + 512 + 512 = 1792 dims for the teacher) contain the facial appearance as is, and identify the
+speaker almost perfectly.
+A per-frame MLP (-> 128 dims) is trained so that
+- the normalized (1) vector (expression, VA, AU, blendshapes, head rotation, gaze) can be linearly reconstructed (L1)
+- the speaker cannot be predicted from the mean/std over a 2 s window (gradient-reversal adversary)
+Data: 2 s windows sampled at random from each file and kept in RAM.
 """
 
 from __future__ import annotations
@@ -98,12 +99,13 @@ def main():
     Xd, Yd, _, _ = sample_windows(data.list_files(splits=("dev",)), a.model, 4, a.win, rng)
     mean = X.reshape(-1, X.shape[-1]).astype(np.float32).mean(0)
     std = X.reshape(-1, X.shape[-1]).astype(np.float32).std(0) + 1e-3
-    print(f"窓 学習 {len(X)}（話者 {len(spk)}）・検証 {len(Xd)}、入力 {X.shape[-1]} 次元、読み込み {time.time() - t0:.0f} s",
+    print(f"windows: train {len(X)} (speakers {len(spk)}), val {len(Xd)}; input {X.shape[-1]} dims; "
+          f"loading {time.time() - t0:.0f} s",
           flush=True)
     mean_t, std_t = torch.tensor(mean, device=dev), torch.tensor(std, device=dev)
     Xg, Yg, Sg = torch.from_numpy(X).to(dev), torch.from_numpy(Y).to(dev), torch.from_numpy(S).to(dev)
     net = Projector(X.shape[-1], a.zdim).to(dev)
-    dec = nn.Linear(a.zdim, Y.shape[-1]).to(dev)                 # 線形に復元できること（=情報が素直に入っている）
+    dec = nn.Linear(a.zdim, Y.shape[-1]).to(dev)                 # linearly reconstructable (= information is plainly encoded)
     adv = SpeakerAdversary(a.zdim, len(spk)).to(dev)
     opt = torch.optim.AdamW(list(net.parameters()) + list(dec.parameters()) + list(adv.parameters()), lr=a.lr,
                             weight_decay=0.01)

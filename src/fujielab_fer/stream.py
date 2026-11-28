@@ -1,19 +1,19 @@
-"""実時間の顔の特徴の流れ（マルチモーダルの対話システム・VAP への入力用）。
+"""Real-time face feature stream (input for multimodal dialogue systems / VAP).
 
-カメラの fps はばらつくので、1 枚ごとの認識の結果（``FaceResult``）を 25 Hz の格子にそろえてから、(1) の正規化した
-ベクトル（``features``）にする。任意で、因果的な基準の引き算（``RunningBaseline``）と、学習した時系列のモデル
-（(4b) のトークナイザ ``CodecStream``）を掛ける。すべて因果的（格子の時刻 t の値は、t 以前の観測と、t を過ぎた
-最初の観測だけで決まる。遅れは高々カメラの 1 フレーム）。
+Camera fps varies, so per-frame recognition results (``FaceResult``) are aligned to a 25 Hz grid and then turned into
+the normalized (1) vectors (``features``). Optionally, causal baseline subtraction (``RunningBaseline``) and a trained
+time-series model (the (4b) tokenizer, ``CodecStream``) are applied. Everything is causal (the value at grid time t
+depends only on observations up to t and the first observation after t; the delay is at most one camera frame).
 
-    fs = FaceFeatureStream(model="t")                    # 土台のモデル（t = py-feat v28、n = nano）の正規化の係数
-    for t, frame in camera:                              # t: 秒（time.monotonic() など）
+    fs = FaceFeatureStream(model="t")                    # normalization coefficients of the base model (t = py-feat v28, n = nano)
+    for t, frame in camera:                              # t: seconds (time.monotonic() etc.)
         faces = sess(frame)
         for fr in fs.push(t, faces[0] if faces else None):
-            fr.t, fr.z, fr.valid                         # 25 Hz の 1 フレーム（z は [86] の正規化した値、顔なしは 0）
+            fr.t, fr.z, fr.valid                         # one 25 Hz frame (z: [86] normalized values, 0 when no face)
 
-    codec = CodecStream.load("<run の dir>/last.pt")
+    codec = CodecStream.load("<run dir>/last.pt")
     for fr in fs.push(...):
-        out = codec.push(fr.z, fr.valid)                 # 2 フレームごとに、トークン（[n_q]）と復元 [2,86]
+        out = codec.push(fr.z, fr.valid)                 # every 2 frames: token ([n_q]) and reconstruction [2,86]
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from .features import DEFAULT_GROUPS, GROUPS, Normalizer, RunningBaseline, featu
 
 
 def paraling_from_face(f, groups=DEFAULT_GROUPS) -> np.ndarray:
-    """``FaceResult`` → 正規化する前の (1) のベクトル（features.paraling_raw と同じ値）。"""
+    """``FaceResult`` -> unnormalized (1) vector (same values as features.paraling_raw)."""
     p = f.head_pose                                     # (pitch, roll, yaw)
     parts = {
         "emo": np.log(np.clip(np.asarray(f.emotion_probs, np.float32), 1e-6, 1.0)),
@@ -47,7 +47,7 @@ def _logit(p, eps=1e-3):
 
 
 def paraling_to_dict(x: np.ndarray, groups=DEFAULT_GROUPS) -> dict:
-    """正規化する前の (1) のベクトル [D] → 読める値（確率・角度）。復元したものを表示するとき用。"""
+    """Unnormalized (1) vector [D] -> readable values (probabilities, angles). For displaying reconstructions."""
     out, i = {}, 0
     for g in groups:
         n = len(GROUPS[g])
@@ -61,7 +61,7 @@ def paraling_to_dict(x: np.ndarray, groups=DEFAULT_GROUPS) -> dict:
         elif g == "va":
             out["va"] = np.clip(v, -1, 1).tolist()
         elif g == "rot":
-            out["rot"] = v.tolist()                    # (pitch, yaw, roll) ラジアン
+            out["rot"] = v.tolist()                    # (pitch, yaw, roll) radians
         else:
             out[g] = v.tolist()
     return out
@@ -69,19 +69,20 @@ def paraling_to_dict(x: np.ndarray, groups=DEFAULT_GROUPS) -> dict:
 
 @dataclass
 class FeatureFrame:
-    t: float               # 格子の時刻（秒）
-    index: int             # 格子の番号（流れの始まりから）
-    z: np.ndarray          # [D] 正規化した値（基準を引いた版なら引いた後）。顔なしは 0
+    t: float               # grid time (s)
+    index: int             # grid index (from the start of the stream)
+    z: np.ndarray          # [D] normalized values (after subtraction in the baseline-subtracted variant). 0 when no face
     valid: bool
-    z_norm: np.ndarray     # [D] 正規化しただけの値（基準を引く前）
+    z_norm: np.ndarray     # [D] normalized-only values (before baseline subtraction)
 
 
 class FaceFeatureStream:
-    """1 枚ごとの結果 → 25 Hz の (1) の正規化したベクトル。
+    """Per-frame results -> normalized (1) vectors at 25 Hz.
 
-    格子の時刻 t_k = t0 + k / rate の値は、t_k に一番近い観測（t_k の前後の 2 つから）。その観測が ``max_hold`` 秒より
-    離れていれば顔なしとする。観測の間が ``max_gap`` 秒より空いたら、間を埋めずに格子を合わせ直す。
-    ``baseline_tau``（秒）を与えると、因果的な基準の引き算を掛ける。
+    The value at grid time t_k = t0 + k / rate is the observation closest to t_k (of the two before and after t_k). If
+    that observation is more than ``max_hold`` s away, the frame is treated as no face. If observations are more than
+    ``max_gap`` s apart, the grid is re-aligned without filling the gap.
+    If ``baseline_tau`` (s) is given, causal baseline subtraction is applied.
     """
 
     def __init__(self, model: str = "t", groups=DEFAULT_GROUPS, rate: float = 25.0, baseline_tau: float | None = None,
@@ -94,18 +95,18 @@ class FaceFeatureStream:
 
     def reset(self):
         self.t0 = None
-        self.k = 0                       # 次に出す格子の番号
-        self.prev = None                 # (時刻, 正規化した値 or None)
+        self.k = 0                       # next grid index to emit
+        self.prev = None                 # (time, normalized values or None)
         if self.baseline is not None:
             self.baseline.reset()
 
     def push(self, t: float, face=None) -> list[FeatureFrame]:
-        """時刻 ``t`` の観測（顔の ``FaceResult``、無ければ None）→ 新しく決まった格子のフレームのリスト。"""
+        """Observation at time ``t`` (the face's ``FaceResult``, or None) -> list of newly finalized grid frames."""
         x = self.norm(paraling_from_face(face, self.groups)) if face is not None else None
         if self.t0 is None:
             self.t0 = t
         elif self.prev is not None and t - self.prev[0] > self.max_gap:
-            # 長く止まっていた（初回の準備・通信の途切れなど）: 間を顔なしで埋めず、格子をいまの時刻に合わせ直す
+            # long stall (initial setup, connection drop, etc.): do not fill the gap with no-face frames; re-align the grid to now
             self.t0 = t - self.k / self.rate
             self.prev = None
         out = []
@@ -129,9 +130,9 @@ class FaceFeatureStream:
 
 
 class CodecStream:
-    """(4b) のトークナイザ（``seqmodels.FaceCodec``）を流れに掛ける。2 フレーム（1 トークン）ごとに、
-    直近 ``context`` フレームを通し直して、最新のトークンと、その 2 フレームの復元を返す（因果的なモデルなので、
-    全体を一度に通したときと（文脈の長さの範囲で）同じ値）。"""
+    """Apply the (4b) tokenizer (``seqmodels.FaceCodec``) to the stream. Every 2 frames (1 token), re-run the latest
+    ``context`` frames and return the newest token and the reconstruction of those 2 frames (the model is causal, so
+    the values match running the whole sequence at once, within the context length)."""
 
     def __init__(self, net, info: dict, device: str = "cpu", context: int = 512):
         import torch
@@ -145,7 +146,7 @@ class CodecStream:
 
     @classmethod
     def load(cls, path: str | Path, device: str | None = None, context: int = 512) -> CodecStream:
-        """train_seq.py の run の dir・``last.pt``、書き出した ``model.safetensors``、HF のリポジトリ（``dialogue`` を参照）。"""
+        """A train_seq.py run dir or ``last.pt``, an exported ``model.safetensors``, or an HF repository (see ``dialogue``)."""
         from .dialogue import FaceTokenizer
 
         return FaceTokenizer.load(path, device).stream(context)
@@ -155,17 +156,17 @@ class CodecStream:
         self.count = 0
 
     def push(self, z: np.ndarray, valid: bool, n_q: int | None = None):
-        """25 Hz の 1 フレーム → トークンが決まったら {"codes": [n_q], "rec": [2, D]}、まだなら None。"""
+        """One 25 Hz frame -> {"codes": [n_q], "rec": [2, D]} once a token is finalized, otherwise None."""
         torch = self.torch
         self.buf.append(np.concatenate([z, [1.0 if valid else 0.0]]).astype(np.float32))
         self.count += 1
         if self.count % 2:
             return None
-        while len(self.buf) > self.context:            # 先頭は偶数の番号のフレーム（トークンの区切り）に保つ
+        while len(self.buf) > self.context:            # keep an even-indexed frame (token boundary) at the head
             self.buf.popleft()
             self.buf.popleft()
         x = torch.from_numpy(np.stack(self.buf))[None].to(self.device)
-        # 畳み込みの TF32 の丸めの誤差をモデルが大きくする（区切り方で結果が変わる）ので、ここだけ切る
+        # the model amplifies TF32 rounding errors in convolutions (results change with segmentation), so disable TF32 here only
         with torch.no_grad(), torch.backends.cudnn.flags(enabled=True, allow_tf32=False):
             lat = self.net.encode_latent(x).float()
             q, codes, _ = self.net.rvq(lat, n_q or self.n_q)

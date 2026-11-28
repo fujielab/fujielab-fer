@@ -1,10 +1,12 @@
-"""蒸留の評価用に、fujielab-db のベンチマークの集合の顔のチップ（ベンチマークと同じ枠）と正解を 1 つのファイルにまとめる。
+"""For distillation evaluation, pack face chips (same boxes as the benchmark) and ground truth of the fujielab-db
+benchmark sets into a single file.
 
-    # fujielab-db のベンチマークの環境で（ferbench・openpyxl を使う）
+    # in the fujielab-db benchmark environment (uses ferbench and openpyxl)
     <fujielab-db>/benchmark/facial_expression/.venv/bin/python distill/make_benchpack.py --out benchpack.pkl
 
-中身: 集合ごとに JPEG のチップ（256×256、py-feat の切り出し）・表情の正解（7 表情の番号、無ければ -1）・VA・
-5 AU（1・2・4・6・12）の有無（DISFA は強度 2 以上）・ベンチマークの py-feat（pyfeat_v2）の予測。
+Contents per set: JPEG chips (256x256, py-feat crop), expression ground truth (index among 7 expressions, -1 if
+none), VA, presence of 5 AUs (1, 2, 4, 6, 12) (intensity >= 2 for DISFA), and the benchmark's py-feat (pyfeat_v2)
+predictions.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ BENCH = Path("/autofs/diamond5/share/users/fujie/work/fujielab-db/benchmark/faci
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(BENCH))
 
-CANON = ["neutral", "happy", "sad", "surprise", "fear", "disgust", "angry"]   # py-feat の表情の順
+CANON = ["neutral", "happy", "sad", "surprise", "fear", "disgust", "angry"]   # py-feat's expression order
 AUS5 = [1, 2, 4, 6, 12]
 
 
@@ -62,7 +64,7 @@ def main():
         pack[corpus] = {"keys": df.key.to_numpy(), "jpg": jpgs, "emo": emo, "va": va, "au": au,
                         "subject": df["subject"].to_numpy() if "subject" in df else None,
                         "ref_emo": pr["probs"][ri], "ref_va": pr["va"][ri], "ref_au": pr["au"][ri]}
-        print(f"{corpus}: {n} 顔、JPEG {sum(map(len, jpgs)) / 1e6:.0f} MB", flush=True)
+        print(f"{corpus}: {n} faces, JPEG {sum(map(len, jpgs)) / 1e6:.0f} MB", flush=True)
     with open(a.out, "wb") as f:
         pickle.dump({"aus5": AUS5, "emotions": CANON, "sets": pack}, f)
 

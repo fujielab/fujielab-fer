@@ -1,9 +1,11 @@
-"""fujielab-db のベンチマークの集合を fujielab_fer で推論し直し、ベンチマークの py-feat（pyfeat_v2）の予測・指標と比べる。
+"""Re-run inference on the fujielab-db benchmark sets with fujielab_fer and compare with the benchmark's py-feat
+(pyfeat_v2) predictions and metrics.
 
     uv run python tools/validate_benchmark.py --corpora raf,affectnet
 
-顔の枠はベンチマークのキャッシュ（SCRFD の共通の枠）をそのまま使う。出すもの: 表情の argmax の一致率、
-確率・VA・AU の平均の差、7 表情の UA（ベンチマークと同じ定義: 7 表情の中の argmax、contempt の顔は除く）、VA の CCC。
+Face boxes are taken as is from the benchmark cache (common SCRFD boxes). Reports: expression argmax agreement,
+mean differences of probabilities, VA and AU, 7-expression UA (same definition as the benchmark: argmax among the 7
+expressions, contempt faces excluded), and VA CCC.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ sys.path.insert(0, str(BENCH))
 from fujielab_fer.crop import crop_chips
 from fujielab_fer.engine import MultitaskEngine
 
-CANON = ["neutral", "happy", "sad", "surprise", "fear", "disgust", "angry"]   # py-feat の順・ベンチマークの名前
+CANON = ["neutral", "happy", "sad", "surprise", "fear", "disgust", "angry"]   # py-feat order, benchmark names
 
 
 def ua(labels, pred):
@@ -39,9 +41,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--corpora", default="raf,affectnet")
     ap.add_argument("--compile", action="store_true")
-    ap.add_argument("--weights", default=None, help="表情のモデルの重み（省略時は py-feat v28。蒸留した生徒も可）")
+    ap.add_argument("--weights", default=None, help="expression model weights (default: py-feat v28; a distilled student also works)")
     a = ap.parse_args()
-    from ferbench import datasets as D  # ベンチマークのコード（コーパスの一覧・画像の読み込み）
+    from ferbench import datasets as D  # benchmark code (corpus list, image loading)
 
     eng = MultitaskEngine(a.weights, device="cuda", compile=a.compile, max_batch=16)
     for corpus in a.corpora.split(","):
@@ -62,19 +64,19 @@ def main():
         au = np.concatenate([o.au for o in outs])
         ri = np.array([key2i[k] for k in df.key])
         r_emo, r_va, r_au = pr["probs"][ri], pr["va"][ri], pr["au"][ri]
-        print(f"\n== {corpus}（{len(df)} 顔、{time.time() - t0:.0f} s）")
-        print(f"表情の argmax の一致 {100 * np.mean(emo.argmax(1) == r_emo.argmax(1)):.2f}%、"
-              f"確率の |差| 平均 {np.abs(emo - r_emo).mean():.4f}、VA {np.abs(va - r_va).mean():.4f}、"
+        print(f"\n== {corpus} ({len(df)} faces, {time.time() - t0:.0f} s)")
+        print(f"expression argmax agreement {100 * np.mean(emo.argmax(1) == r_emo.argmax(1)):.2f}%, "
+              f"mean prob |diff| {np.abs(emo - r_emo).mean():.4f}, VA {np.abs(va - r_va).mean():.4f}, "
               f"AU {np.abs(au - r_au).mean():.4f}")
         lab = df.label.to_numpy()
         m = np.array([x in CANON for x in lab])
         L = np.array([CANON.index(x) for x in lab[m]])
-        print(f"UA（7 表情）: fujielab_fer {ua(L, emo[m].argmax(1)):.2f} / ベンチマーク {ua(L, r_emo[m].argmax(1)):.2f}")
+        print(f"UA (7 expressions): fujielab_fer {ua(L, emo[m].argmax(1)):.2f} / benchmark {ua(L, r_emo[m].argmax(1)):.2f}")
         if "valence" in df:
             g = df[["valence", "arousal"]].to_numpy(float)
             ok = np.isfinite(g).all(1) & (np.abs(g) <= 1).all(1)
             print("CCC V/A: fujielab_fer " + " / ".join(f"{ccc(va[ok, j], g[ok, j]):.3f}" for j in range(2))
-                  + "、ベンチマーク " + " / ".join(f"{ccc(r_va[ok, j], g[ok, j]):.3f}" for j in range(2)))
+                  + ", benchmark " + " / ".join(f"{ccc(r_va[ok, j], g[ok, j]):.3f}" for j in range(2)))
 
 
 if __name__ == "__main__":

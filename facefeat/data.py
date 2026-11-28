@@ -1,9 +1,10 @@
-"""抽出した顔の特徴の時系列（extract.py の npz）の読み込みと、話者単位の学習・検証・評価の分割。
+"""Loading of the extracted face-feature time series (extract.py's npz) and the speaker-level train/val/test split.
 
-分割（同じ人が学習と評価にまたがらないように）:
-- Seamless・NoXi: 配布元の分割（train / dev(val) / test）
-- MHHS: 41 人のうち、md5 の順で評価 8 人・検証 4 人を固定（人同士・人とシステムの両方のセッションが同じ側に入る）
-- Hazumi・MOSEI: 参加者（動画）の md5 で 1 割ずつ検証・評価
+Split (so that no person appears in both training and evaluation):
+- Seamless, NoXi: the official splits (train / dev(val) / test)
+- MHHS: of the 41 people, 8 test and 4 val people fixed by md5 order (both their human-human and human-system
+  sessions go to the same side)
+- Hazumi, MOSEI: 10% each for val and test by md5 of the participant (video)
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ def split_of(meta: dict) -> str:
 
 
 def list_files(root: Path = SEQ, splits=("train",), corpora=None) -> list[tuple[Path, dict]]:
-    """[(npz のパス, meta)]（meta の読み込みは軽い: npz の meta だけを開く）。"""
+    """[(npz path, meta)] (loading meta is cheap: only the npz's meta is opened)."""
     out = []
     for f in sorted(glob.glob(str(root / "*" / "*.npz"))):
         if f.endswith(".tmp.npz"):
@@ -69,7 +70,7 @@ def list_files(root: Path = SEQ, splits=("train",), corpora=None) -> list[tuple[
 
 
 def load_paraling(f, model: str = "t", groups=None) -> tuple[np.ndarray, np.ndarray]:
-    """npz → (x [T, D] 正規化する前の (1) のベクトル, valid [T])。"""
+    """npz -> (x [T, D] the (1) vector before normalization, valid [T])."""
     import sys
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))

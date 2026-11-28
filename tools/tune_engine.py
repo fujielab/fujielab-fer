@@ -1,9 +1,11 @@
-"""推論器の設定ごとに、速さ（壁時計・GPU のカーネル時間の合計）と、py-feat の fp32 の出力とのずれを測る。
+"""For each engine setting, measure speed (wall clock and total GPU kernel time) and deviation from py-feat's fp32
+outputs.
 
     uv run python tools/tune_engine.py [--variants graph,cl,compile,...]
 
-GPU のカーネル時間は torch.profiler のカーネルの合計で、他のプロセスとの GPU の奪い合いの影響を受けにくい目安。
-ずれは fujielab-db のベンチマークの RAF-DB の顔 64 個で、py-feat MultitaskModel（fp32）を基準にした |差| の平均・最大。
+GPU kernel time is the sum of kernels from torch.profiler, a measure less affected by GPU contention with other
+processes. Deviation is the mean/max |diff| against py-feat MultitaskModel (fp32) on 64 RAF-DB faces from the
+fujielab-db benchmark.
 """
 
 from __future__ import annotations
@@ -76,7 +78,7 @@ def main():
 
     ref = MultitaskEngine(w, device=dev, amp=False, cuda_graph=False, channels_last=False).run(chips)
     keys = ["au", "emotion", "va", "gaze", "mesh"]
-    print(f"{'variant':18s}{'wall B=1':>10s}{'kern B=1':>10s}{'wall B=8/顔':>12s}{'kern B=8/顔':>12s}  "
+    print(f"{'variant':18s}{'wall B=1':>10s}{'kern B=1':>10s}{'wall B8/face':>12s}{'kern B8/face':>12s}  "
           + "  ".join(f"{k:>13s}" for k in keys) + "   argmax")
     for v in a.variants.split(","):
         kw = dict(VARIANTS[v])
@@ -94,7 +96,7 @@ def main():
             diffs.append(f"{np.nanmean(d):.4f}/{np.nanmax(d):.3f}")
         agree = (out.emotion.argmax(1) == ref.emotion.argmax(1)).mean()
         print(f"{v:18s}{w1:10.2f}{k1:10.2f}{w8 / 8:12.2f}{k8 / 8:12.2f}  " + "  ".join(f"{s:>13s}" for s in diffs)
-              + f"   {agree:.3f}   (準備 {prep:.0f} s)", flush=True)
+              + f"   {agree:.3f}   (setup {prep:.0f} s)", flush=True)
         del eng
         torch.cuda.empty_cache()
 

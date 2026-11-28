@@ -1,15 +1,16 @@
-"""顔のチップ（256×256）→ py-feat v28 の全出力、を速く回す推論器。
+"""Fast inference engine: face chips (256x256) -> all py-feat v28 outputs.
 
-速くするための工夫（py-feat の ``MultitaskModel`` との違い）:
+What makes it fast (differences from py-feat's ``MultitaskModel``):
 
-1. **CUDA Graph**: 前処理（BGR→RGB・/255・224 への antialias 縮小・ImageNet の正規化）からモデルの全出力の
-   まとめまでを、バッチの大きさごとに 1 本のグラフにする。B=1 の推論は約 700 回のカーネルの起動からなり、GPU の
-   計算（約 7 ms）より CPU からの起動の手間の方が大きい（特に CPU が混んでいるとき）。グラフにすると起動は 1 回。
-2. **入力は uint8 のチップだけ**: フレーム全体ではなく、CPU で切り出した 256×256×3 の uint8（196 KB）だけを送る。
-3. **出力の転送は 1 回**: 全出力を 1 本の float32 のテンソルにまとめてから CPU へ（py-feat は 11 回）。
-4. **同期の除去**: モデルの中の Python の list の添字（毎回の同期の原因）を buffer にした（``_pyfeat_v2``）。
+1. **CUDA Graph**: everything from preprocessing (BGR->RGB, /255, antialiased resize to 224, ImageNet normalization)
+   to packing all model outputs is one graph per batch size. B=1 inference consists of about 700 kernel launches,
+   and the CPU launch overhead exceeds the GPU compute (about 7 ms), especially when the CPU is busy. With a graph
+   there is a single launch.
+2. **Input is uint8 chips only**: send only the 256x256x3 uint8 chips cropped on the CPU (196 KB), not whole frames.
+3. **One output transfer**: pack all outputs into a single float32 tensor before moving to the CPU (py-feat does 11).
+4. **No syncs**: Python list indexing inside the model (a sync every call) is replaced by buffers (``_pyfeat_v2``).
 
-数値は py-feat と同じ（bf16 の autocast、py-feat の CUDA の既定）。``tests/test_equivalence.py`` で照合する。
+Numerically identical to py-feat (bf16 autocast, py-feat's CUDA default). Checked by ``tests/test_equivalence.py``.
 """
 
 from __future__ import annotations
@@ -30,11 +31,11 @@ EXPAND_BBOX = 1.2
 HF_REPO = "py-feat/face_multitask_v2"
 HF_FILE = "face_multitask_v28.safetensors"
 HF_REVISION = "66c65f28f15394347db9333833250b73a052486d"
-STUDENT_FILE = "model.safetensors"   # 蒸留した生徒の HF のリポジトリの中の重みのファイル名
+STUDENT_FILE = "model.safetensors"   # weight file name inside the HF repository of a distilled student
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 
-# まとめた出力の列の並び
+# column layout of the packed output
 _N_AU, _N_EMO, _N_BS = len(AU_NAMES), len(EMOTION_NAMES), len(BLENDSHAPE_NAMES)
 _LAYOUT = [("au", _N_AU), ("emotion", _N_EMO), ("va", 2), ("pose", 6), ("gaze", 2), ("blendshapes", _N_BS),
            ("mesh", N_MESH * 3)]
@@ -46,10 +47,11 @@ OUT_DIM = _o
 
 
 def resolve_weights(path: str | None = None) -> str:
-    """重みのパス。指定 → 環境変数 ``FUJIELAB_FER_WEIGHTS`` → HF から py-feat v28 を取得（リビジョン固定）。
+    """Path to the weights. Given path -> env var ``FUJIELAB_FER_WEIGHTS`` -> download py-feat v28 from HF (pinned revision).
 
-    指定がローカルに無く ``<owner>/<name>``（``@<revision>`` も可）の形なら、Hugging Face のリポジトリとみなして
-    ``model.safetensors`` を取得する（例: 蒸留した生徒 ``fujielab/fujielab-fer-nano``。private なら ``hf auth login`` 済みで）。
+    If the given path does not exist locally and has the form ``<owner>/<name>`` (``@<revision>`` allowed), it is
+    treated as a Hugging Face repository and ``model.safetensors`` is downloaded (e.g. the distilled student
+    ``fujielab/fujielab-fer-nano``; for a private repo, run ``hf auth login`` first).
     """
     path = path or os.environ.get("FUJIELAB_FER_WEIGHTS")
     from huggingface_hub import hf_hub_download
@@ -65,15 +67,15 @@ def resolve_weights(path: str | None = None) -> str:
 
 
 def load_model(path: str) -> MultitaskV28:
-    """safetensors → ``MultitaskV28``（AFG は fuse 済み）。py-feat の配布の重み（教師）と、蒸留した生徒
-    （distill/train.py が書く。metadata の config に backbone の名前、AFG は fuse 済みの形）の両方を読む。"""
+    """safetensors -> ``MultitaskV28`` (AFG fused). Reads both the released py-feat weights (teacher) and distilled
+    students (written by distill/train.py; backbone name in the metadata config, AFG already in fused form)."""
     import json
 
     from safetensors import safe_open
     from safetensors.torch import load_file
 
     sd = load_file(path, device="cpu")
-    if any(k.startswith("afg.heads.") for k in sd):          # py-feat の配布の重み
+    if any(k.startswith("afg.heads.") for k in sd):          # released py-feat weights
         model = MultitaskV28()
         model.load_pyfeat_state_dict(sd)
         model.afg.fuse()
@@ -88,15 +90,15 @@ def load_model(path: str) -> MultitaskV28:
 
 @dataclass
 class RawOutput:
-    """N 個の顔の出力（numpy）。座標はチップの上の 0〜1（``mesh``）。"""
+    """Outputs for N faces (numpy). Coordinates are 0-1 on the chip (``mesh``)."""
 
-    au: np.ndarray            # [N,20] 有無の確率
+    au: np.ndarray            # [N,20] occurrence probabilities
     emotion: np.ndarray       # [N,7] softmax
-    va: np.ndarray            # [N,2] valence・arousal（-1〜1）
-    pose: np.ndarray          # [N,6] モデルの生の値（rvec 3 + tvec 3、y 軸下向きのカメラ座標）
-    gaze: np.ndarray          # [N,2] モデルの生の値（yaw, pitch; rad、pitch は下向きが正）
+    va: np.ndarray            # [N,2] valence, arousal (-1 to 1)
+    pose: np.ndarray          # [N,6] raw model values (rvec 3 + tvec 3, camera coordinates with y pointing down)
+    gaze: np.ndarray          # [N,2] raw model values (yaw, pitch; rad, pitch positive downward)
     blendshapes: np.ndarray   # [N,52]
-    mesh: np.ndarray          # [N,478,3] チップの上の 0〜1（z は奥行きの順位で、単位は無い）
+    mesh: np.ndarray          # [N,478,3] 0-1 on the chip (z is a depth ordering, unitless)
 
     @staticmethod
     def from_packed(a: np.ndarray) -> RawOutput:
@@ -106,19 +108,19 @@ class RawOutput:
 
 
 class MultitaskEngine:
-    """uint8 の BGR のチップ ``[N,256,256,3]`` → :class:`RawOutput`。
+    """uint8 BGR chips ``[N,256,256,3]`` -> :class:`RawOutput`.
 
     Args:
-        weights: safetensors のパス（省略すると HF から取得）
-        device: "cuda"・"cuda:1"・"cpu" など
-        amp: autocast（CUDA の既定は True = py-feat の既定と同じ）
-        amp_dtype: "bf16"（学習と同じ、既定）または "fp16"
-        model: 重みを読み込み済みの ``MultitaskV28``（``weights`` の代わりに。AFG は fuse() 済みであること）
-        cuda_graph: CUDA Graph を使う（CUDA の既定は True）
-        max_batch: 一度に流す顔の数の上限（グラフは 1,2,4,…,max_batch の大きさで作り、端数は 0 で埋める）
-        with_gaze / with_blendshapes: 視線・ブレンドシェイプの頭を回すか（False にすると少し速い。出力は NaN）
-        channels_last: 畳み込みを NHWC で（CUDA で速い。数値は同じ）
-        compile: ``torch.compile``（inductor）で演算を融合する。True または mode の名前。初回に数十秒かかる
+        weights: path to the safetensors (downloaded from HF if omitted)
+        device: "cuda", "cuda:1", "cpu", etc.
+        amp: autocast (default True on CUDA = same as py-feat's default)
+        amp_dtype: "bf16" (same as training, default) or "fp16"
+        model: a ``MultitaskV28`` with weights already loaded (instead of ``weights``; AFG must already be fuse()d)
+        cuda_graph: use CUDA Graph (default True on CUDA)
+        max_batch: max number of faces per run (graphs are built for sizes 1,2,4,...,max_batch; the rest is zero-padded)
+        with_gaze / with_blendshapes: whether to run the gaze / blendshape heads (False is slightly faster; outputs NaN)
+        channels_last: run convolutions in NHWC (faster on CUDA; same numbers)
+        compile: fuse ops with ``torch.compile`` (inductor). True or a mode name. Takes tens of seconds on first run
     """
 
     def __init__(self, weights: str | None = None, device: str = "cuda", amp: bool | None = None,
@@ -144,7 +146,7 @@ class MultitaskEngine:
         self._net = self.model
         if compile:
             mode = compile if isinstance(compile, str) else "default"
-            # CUDA Graph は自前で掛けるので inductor 側では使わない
+            # CUDA Graph is applied by us, so inductor does not use it
             mode = {"default": None, "max-autotune": "max-autotune-no-cudagraphs"}.get(mode, mode)
             self._net = torch.compile(self.model, mode=mode, dynamic=False)
         self._mean = torch.tensor(IMAGENET_MEAN, device=self.device).view(1, 3, 1, 1) * 255.0
@@ -154,12 +156,12 @@ class MultitaskEngine:
         if is_cuda:
             torch.backends.cudnn.benchmark = True
 
-    # ------------------------------------------------------------------ 本体
+    # ------------------------------------------------------------------ core
     def _forward_packed(self, chips_u8: torch.Tensor) -> torch.Tensor:
-        """chips_u8: [B,256,256,3] uint8 BGR（GPU）→ [B, OUT_DIM] float32。"""
-        x = chips_u8.permute(0, 3, 1, 2).flip(1).float()                  # BGR→RGB、[B,3,256,256]、0〜255
-        # py-feat: /255 → 224 に antialias の縮小 → ImageNet の正規化（縮小は線形なので /255 を正規化にまとめる）
-        size = self.model.cfg.get("image_size", MODEL_INPUT)   # 生徒は 224 より小さいことがある
+        """chips_u8: [B,256,256,3] uint8 BGR (GPU) -> [B, OUT_DIM] float32."""
+        x = chips_u8.permute(0, 3, 1, 2).flip(1).float()                  # BGR->RGB, [B,3,256,256], 0-255
+        # py-feat: /255 -> antialiased resize to 224 -> ImageNet normalization (resize is linear, so /255 is folded into the normalization)
+        size = self.model.cfg.get("image_size", MODEL_INPUT)   # students may be smaller than 224
         x = F.interpolate(x, size=(size, size), mode="bilinear", antialias=True, align_corners=False)
         x = (x - self._mean) / self._std
         if self.channels_last:
@@ -182,7 +184,7 @@ class MultitaskEngine:
         s = torch.cuda.Stream(self.device)
         s.wait_stream(torch.cuda.current_stream(self.device))
         with torch.cuda.stream(s), torch.inference_mode():
-            for _ in range(3):                                            # cudnn の選択・メモリの確保をグラフの外で
+            for _ in range(3):                                            # cudnn algorithm selection and memory allocation outside the graph
                 self._forward_packed(static_in)
         torch.cuda.current_stream(self.device).wait_stream(s)
         graph = torch.cuda.CUDAGraph()
@@ -193,13 +195,13 @@ class MultitaskEngine:
         return g
 
     def warmup(self, sizes: list[int] | None = None):
-        """グラフを先に作る（初回の呼び出しの遅れを避ける）。"""
+        """Build the graphs ahead of time (avoids the delay on the first call)."""
         for b in sizes or self.buckets:
             self.run(np.zeros((b, CHIP_SIZE, CHIP_SIZE, 3), np.uint8))
 
     @torch.inference_mode()
     def run_packed(self, chips: np.ndarray) -> np.ndarray:
-        """chips: [N,256,256,3] uint8 BGR → [N, OUT_DIM] float32。"""
+        """chips: [N,256,256,3] uint8 BGR -> [N, OUT_DIM] float32."""
         N = len(chips)
         if N == 0:
             return np.zeros((0, OUT_DIM), np.float32)

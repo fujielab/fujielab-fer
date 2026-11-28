@@ -1,4 +1,5 @@
-"""自前の SCRFD と insightface の SCRFD（ベンチマークの共通の枠）が同じ枠を返すか・速さを確かめる。
+"""Check that our own SCRFD returns the same boxes as insightface's SCRFD (the benchmark's common boxes), and compare
+speed.
 
     uv run python tools/check_detector.py
 """
@@ -13,7 +14,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-import torch  # noqa: F401  （onnxruntime より先に torch の CUDA のライブラリを読む）
+import torch  # noqa: F401  (load torch's CUDA libraries before onnxruntime)
 
 from fujielab_fer.detector import SCRFD
 
@@ -30,7 +31,7 @@ def main():
     for i in idx:
         img = cv2.imread(str(RAF_IMG / f"{bx['keys'][i]}.jpg"))
         h, w = img.shape[:2]
-        # ベンチマークと同じく、長辺 1000 未満の画像は周りを 50% 灰色で埋めてから検出
+        # as in the benchmark, images with a long side under 1000 are padded with 50% gray before detection
         pad = int(0.5 * max(h, w)) if max(h, w) < 1000 else 0
         big = np.full((h + 2 * pad, w + 2 * pad, 3), 127, np.uint8)
         big[pad:pad + h, pad:pad + w] = img
@@ -42,7 +43,7 @@ def main():
         d = np.abs(boxes - bx["box"][i]).max(1).min()
         errs.append(d)
     errs = np.array(errs)
-    print(f"ベンチマークの枠との差（画素、最も近い検出）: median {np.median(errs):.3f}, max {errs.max():.3f}")
+    print(f"diff from benchmark boxes (pixels, nearest detection): median {np.median(errs):.3f}, max {errs.max():.3f}")
 
     frame = cv2.resize(cv2.imread(str(RAF_IMG / f"{bx['keys'][0]}.jpg")), (1280, 720))
     for S in (640, 480, 320):
@@ -54,7 +55,7 @@ def main():
             t = time.perf_counter()
             d.detect(frame)
             ts.append(time.perf_counter() - t)
-        print(f"det_size={S}: {np.median(ts) * 1000:.2f} ms（p90 {np.percentile(ts, 90) * 1000:.2f}）")
+        print(f"det_size={S}: {np.median(ts) * 1000:.2f} ms (p90 {np.percentile(ts, 90) * 1000:.2f})")
 
 
 if __name__ == "__main__":

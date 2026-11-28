@@ -1,8 +1,9 @@
 #!/bin/bash
-# 顔の特徴の抽出を、このマシンの GPU 1 枚で裏で走らせる（manifest の動画を他のマシン・プロセスと取り合う）。
-#   bash facefeat/run_extract.sh <GPU> <同じ GPU の何本目か> [extract.py run への追加の引数]
-#   例: bash facefeat/run_extract.sh 0 1 --corpora mhhs_hh,noxi
-# 止める: kill -- -$(cat $OUT/pid_<host>_gpu<GPU>.<n>)、全部: for p in $OUT/pid_<host>_*; do kill -- -$(cat $p); done
+# Run face-feature extraction in the background on one GPU of this machine (competing with other machines/processes
+# for the videos in the manifest).
+#   bash facefeat/run_extract.sh <GPU> <index of this process on the same GPU> [extra args for extract.py run]
+#   e.g.: bash facefeat/run_extract.sh 0 1 --corpora mhhs_hh,noxi
+# Stop: kill -- -$(cat $OUT/pid_<host>_gpu<GPU>.<n>); all: for p in $OUT/pid_<host>_*; do kill -- -$(cat $p); done
 set -eu
 GPU=$1; INST=$2; shift 2
 REPO=$(cd "$(dirname "$0")/.." && pwd)

@@ -281,5 +281,5 @@
  },
  "stride": 5,
  "created": "2026-10-08",
- "note": "コーパスごとの重みをそろえた平均・標準偏差（学習の分割、顔があるフレーム）"
+ "note": "mean and standard deviation with equal weight per corpus (training split, frames with a face)"
 }

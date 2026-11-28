@@ -1,10 +1,38 @@
 [project]
 name = "fujielab-fer"
 version = "0.1.0"
-description = "顔表情認識モジュール（py-feat Detectorv2 multitask v28 を軸に、表情・valence/arousal・AU・視線・頭部姿勢・メッシュを高速に推定）"
+description = "Fast facial expression recognition (emotion, valence/arousal, action units, gaze, head pose, face mesh, blendshapes) built on py-feat Detectorv2, with face-behavior features and a causal face tokenizer for spoken dialogue"
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [{ name = "Shinya Fujie", email = "shinya.fujie@chibatech.ac.jp" }]
+maintainers = [{ name = "Shinya Fujie", email = "shinya.fujie@chibatech.ac.jp" }]
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+keywords = [
+    "facial-expression-recognition",
+    "action-units",
+    "valence-arousal",
+    "gaze-estimation",
+    "head-pose",
+    "face-mesh",
+    "blendshapes",
+    "py-feat",
+    "spoken-dialogue",
+    "voice-activity-projection",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+    "Topic :: Multimedia :: Video",
+]
 dependencies = [
     "numpy>=1.26",
     "opencv-python>=4.9",
@@ -18,9 +46,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# 顔の検出（SCRFD）を onnxruntime の TensorRT EP（fp16）で。onnxruntime-gpu 1.30 の EP は TensorRT 10 系（libnvinfer.so.10）
+# Face detection (SCRFD) with the onnxruntime TensorRT EP (fp16). The EP in onnxruntime-gpu 1.30 uses TensorRT 10 (libnvinfer.so.10)
 tensorrt = ["tensorrt-cu13>=10,<11; sys_platform == 'linux'"]
-# Web UI のデモ（fujielab-fer-web）
+# Web UI demo (fujielab-fer-web)
 web = ["fastapi>=0.110", "uvicorn[standard]>=0.29"]
 
 [project.scripts]
@@ -29,11 +57,17 @@ fujielab-fer-bench = "fujielab_fer.bench:main"
 fujielab-fer-web = "fujielab_fer.web.server:main"
 fujielab-fer-dialogue = "fujielab_fer.dialogue:main"
 
+[project.urls]
+Homepage = "https://github.com/fujielab/fujielab-fer"
+Repository = "https://github.com/fujielab/fujielab-fer"
+Issues = "https://github.com/fujielab/fujielab-fer/issues"
+Models = "https://huggingface.co/collections/fujielab/fujielab-fer-6ad832f4c51632df10cc6be3"
+
 [dependency-groups]
 dev = [
     "pytest>=8",
     "ruff>=0.6",
-    # py-feat 本体との数値の一致を確かめるテスト（tests/test_equivalence.py）用
+    # For the numerical-equivalence test against py-feat itself (tests/test_equivalence.py)
     "py-feat>=2.1.3",
     "pandas>=2.0",
 ]
@@ -45,13 +79,17 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/fujielab_fer"]
 
+# The research scripts (distill/, facefeat/, tools/) stay on GitHub only
+[tool.hatch.build.targets.sdist]
+include = ["src/fujielab_fer", "tests", "README.md", "README_ja.md", "LICENSE", "NOTICE", "pyproject.toml"]
+
 [tool.ruff]
 line-length = 120
 
 [tool.uv]
-# py-feat（dev）が引く opencv-python-headless と GUI 版の opencv-python が衝突しないように
+# Keep opencv-python-headless (pulled in by py-feat, dev) from clashing with the GUI opencv-python
 override-dependencies = [
     "opencv-python-headless; sys_platform == 'never'",
-    # Linux では GPU 版だけを入れる（CPU 版と同居すると onnxruntime の import が壊れる）
+    # On Linux install only the GPU build (the CPU build alongside it breaks importing onnxruntime)
     "onnxruntime; sys_platform != 'linux'",
 ]

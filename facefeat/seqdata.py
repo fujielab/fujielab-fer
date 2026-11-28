@@ -1,10 +1,13 @@
-"""時系列のモデル（(3) の時間の符号化器・(4) のトークナイザ）の学習データ: (1) の正規化したベクトルの 25 Hz の系列。
+"""Training data for the sequence models ((3) temporal encoder, (4) tokenizer): 25 Hz sequences of the normalized (1)
+vectors.
 
-    python facefeat/seqdata.py build --model t      # → <cache>/paraling_t_{train,dev,test}.npz
+    python facefeat/seqdata.py build --model t      # -> <cache>/paraling_t_{train,dev,test}.npz
 
-分割ごとに全ファイルを 1 つにまとめる（x [N,86] float16・valid [N]・ファイルの区切り・話者の番号・コーパスの番号）。
-学習のときは、ここから ``win`` フレーム（既定 250 = 10 秒）の窓を、顔があるフレームが半分以上あるところから取る。
-顔が無いフレームは x = 0（正規化した値の平均）とし、valid を入力の 1 次元として渡す（損失は valid のフレームだけ）。
+All files of a split are concatenated into one (x [N,86] float16, valid [N], file boundaries, speaker ids, corpus ids).
+During training, windows of ``win`` frames (default 250 = 10 s) are drawn from places where at least half of the
+frames have a face.
+Frames without a face get x = 0 (the mean of the normalized values), and valid is passed as one extra input dimension
+(the loss uses valid frames only).
 """
 
 from __future__ import annotations
@@ -24,7 +27,8 @@ CACHE = Path("/autofs/diamond5/share/users/fujie/work/fujielab-fer-data/seqcache
 
 
 def build(model: str, split: str, stats_model: str | None = None, baseline: float = 0.0) -> Path:
-    """``baseline`` > 0: 因果的な基準の引き算（時定数 秒、features.RunningBaseline）をファイルごとに掛けた版を作る。"""
+    """``baseline`` > 0: build a version with causal baseline subtraction (time constant in seconds,
+    features.RunningBaseline) applied per file."""
     from fujielab_fer.features import Normalizer, RunningBaseline
 
     norm = Normalizer.default(stats_model or model)
@@ -48,12 +52,13 @@ def build(model: str, split: str, stats_model: str | None = None, baseline: floa
     p = CACHE / f"{tag}_{split}.npz"
     np.savez(p, x=np.concatenate(xs), valid=np.concatenate(vs), starts=np.array(starts, np.int64),
              speaker=np.array(spk), corpus=np.array(corp), files=np.array(keys), names=np.array(norm.names))
-    print(f"{p}: {len(files)} 本、{starts[-1]} フレーム（{starts[-1] / 25 / 3600:.1f} 時間）", flush=True)
+    print(f"{p}: {len(files)} files, {starts[-1]} frames ({starts[-1] / 25 / 3600:.1f} h)", flush=True)
     return p
 
 
 class SeqSet:
-    """キャッシュ → 窓を取り出す。``speaker_index`` で話者を通し番号にする（学習の分割の話者だけ。他は -1）。"""
+    """Cache -> window sampler. ``speaker_index`` maps speakers to consecutive ids (training-split speakers only; others
+    get -1)."""
 
     def __init__(self, path, win: int = 250, min_valid: float = 0.5, speaker_index: dict | None = None):
         d = np.load(path)
@@ -63,7 +68,7 @@ class SeqSet:
         if speaker_index is None:
             speaker_index = {s: i for i, s in enumerate(sorted(set(self.speaker.tolist())))}
         self.speaker_index = speaker_index
-        # 窓の候補: ファイルの中で、顔が半分以上ある窓の先頭（1 秒刻み）
+        # Window candidates: starts (in 1 s steps) of windows within a file that have a face in at least half the frames
         cand, fid = [], []
         cv = np.concatenate([[0], np.cumsum(self.valid)])
         for i in range(len(self.starts) - 1):
@@ -79,7 +84,8 @@ class SeqSet:
         return len(self.cand)
 
     def batch(self, idx, rng=None, jitter: bool = True):
-        """候補の番号の配列 → (x [B,win,D] float32, valid [B,win], speaker [B])。``jitter`` で先頭を ±12 フレームずらす。"""
+        """Array of candidate indices -> (x [B,win,D] float32, valid [B,win], speaker [B]). ``jitter`` shifts the
+        start by +/-12 frames."""
         t0 = self.cand[idx].copy()
         if jitter and rng is not None:
             lo = self.starts[self.fid[idx]]
@@ -95,7 +101,8 @@ def main():
     b = sub.add_parser("build")
     b.add_argument("--model", default="t")
     b.add_argument("--splits", default="train,dev,test")
-    b.add_argument("--baseline", type=float, default=0.0, help="因果的な基準の引き算の時定数（秒、0 = なし）")
+    b.add_argument("--baseline", type=float, default=0.0,
+                   help="time constant of causal baseline subtraction (s, 0 = none)")
     a = ap.parse_args()
     for s in a.splits.split(","):
         build(a.model, s, baseline=a.baseline)

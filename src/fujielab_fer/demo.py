@@ -1,10 +1,10 @@
-"""ライブデモ: カメラ（または動画）の顔に、表情・valence/arousal・AU・視線・頭部姿勢を重ねて表示する。
+"""Live demo: overlay expression, valence/arousal, AUs, gaze and head pose on faces from a camera (or video).
 
-    uv run fujielab-fer-demo                       # カメラ 0
+    uv run fujielab-fer-demo                       # camera 0
     uv run fujielab-fer-demo --source video.mp4 --out out.mp4 --no-window
-    uv run fujielab-fer-demo --det-size 320 --detect-interval 3   # さらに速く
+    uv run fujielab-fer-demo --det-size 320 --detect-interval 3   # even faster
 
-キー: q / Esc = 終了、m = メッシュの表示の切り替え、a = AU の表示の切り替え、s = 平滑化の切り替え
+Keys: q / Esc = quit, m = toggle mesh, a = toggle AU display, s = toggle smoothing
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ EMO_COLORS = {  # BGR
 
 
 class LatestFrameReader:
-    """カメラから別のスレッドで読み続け、常に最新のフレームだけを渡す（処理が遅れても遅延が溜まらない）。"""
+    """Read the camera in a separate thread and always hand over only the latest frame (no latency buildup on lag)."""
 
     def __init__(self, cap: cv2.VideoCapture):
         self.cap = cap
@@ -60,13 +60,13 @@ def draw(frame, faces, show_mesh=True, show_au=True, fps=None, timings=None):
         if show_mesh:
             for x, y in f.mesh[::3, :2].astype(int):
                 cv2.circle(frame, (x, y), 1, (0, 255, 128), -1)
-        # 視線（鼻先から）
+        # gaze (from the nose tip)
         nose = f.mesh[1, :2]
         pitch, yaw = f.gaze
         L = (x2 - x1) * 0.8
         tip = nose + L * np.array([-np.sin(yaw) * np.cos(pitch), -np.sin(pitch)])
         cv2.arrowedLine(frame, tuple(nose.astype(int)), tuple(tip.astype(int)), (0, 128, 255), 2, tipLength=0.2)
-        # 表情の棒グラフ
+        # expression bar chart
         bx = x2 + 6 if x2 + 170 < w else max(0, x1 - 170)
         by = max(0, y1)
         for k, (name, p) in enumerate(zip(EMOTION_NAMES, f.emotion_probs)):
@@ -98,7 +98,7 @@ def draw(frame, faces, show_mesh=True, show_au=True, fps=None, timings=None):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--source", default="0", help="カメラの番号・動画のファイル・URL（既定 0）")
+    ap.add_argument("--source", default="0", help="camera index, video file or URL (default 0)")
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=720)
     ap.add_argument("--device", default=None)
@@ -106,12 +106,12 @@ def main(argv=None):
     ap.add_argument("--det-backend", default="auto", choices=["auto", "tensorrt", "cuda", "cpu"])
     ap.add_argument("--detect-interval", type=int, default=1)
     ap.add_argument("--max-faces", type=int, default=0)
-    ap.add_argument("--smoothing", type=float, default=0.5, help="出力・枠の EMA の係数（今のフレームの重み、1 = なし）")
-    ap.add_argument("--weights", default=None, help="表情のモデルの重み（省略時は py-feat v28。蒸留した生徒の safetensors も可）")
-    ap.add_argument("--no-compile", action="store_true", help="torch.compile を使わない（起動が速い）")
+    ap.add_argument("--smoothing", type=float, default=0.5, help="EMA coefficient for outputs/boxes (weight of the current frame, 1 = none)")
+    ap.add_argument("--weights", default=None, help="expression model weights (default py-feat v28; distilled student safetensors also OK)")
+    ap.add_argument("--no-compile", action="store_true", help="do not use torch.compile (faster startup)")
     ap.add_argument("--no-gaze", action="store_true")
-    ap.add_argument("--out", default=None, help="描画した動画の保存先")
-    ap.add_argument("--jsonl", default=None, help="結果を 1 フレーム 1 行の JSON で保存")
+    ap.add_argument("--out", default=None, help="output path for the rendered video")
+    ap.add_argument("--jsonl", default=None, help="save results as JSON, one line per frame")
     ap.add_argument("--no-window", action="store_true")
     ap.add_argument("--max-frames", type=int, default=0)
     a = ap.parse_args(argv)
@@ -126,14 +126,14 @@ def main(argv=None):
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, a.height)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     if not cap.isOpened():
-        sys.exit(f"開けません: {a.source}")
+        sys.exit(f"cannot open: {a.source}")
 
-    print("[fujielab-fer] モデルの準備中（torch.compile は初回に 1 分ほどかかります）...", flush=True)
+    print("[fujielab-fer] preparing models (torch.compile takes about a minute on first run)...", flush=True)
     sm = a.smoothing if a.smoothing < 1 else 0.0
     fer = FaceExpressionRecognizer(weights=a.weights, device=a.device, det_size=a.det_size, det_backend=a.det_backend,
                                    detect_interval=a.detect_interval, max_faces=a.max_faces, box_smoothing=sm,
                                    output_smoothing=sm, compile=not a.no_compile, with_gaze=not a.no_gaze)
-    print(f"[fujielab-fer] 準備完了（検出: {fer.detector.backend}）", flush=True)
+    print(f"[fujielab-fer] ready (detector: {fer.detector.backend})", flush=True)
 
     reader = LatestFrameReader(cap) if is_cam else None
     writer, jf = None, open(a.jsonl, "w") if a.jsonl else None

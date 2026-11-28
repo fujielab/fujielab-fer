@@ -1,15 +1,19 @@
-"""(3) 時間の符号化器（TDNN）・(4b) Mimi 型のトークナイザの学習（ラベルなし、話者を敵対的に消す）。
+"""Training of (3) the temporal encoder (TDNN) and (4b) the Mimi-style tokenizer (no labels, speaker removed
+adversarially).
 
     python facefeat/train_seq.py --arch tdnn  --model t --out <runs>/tdnn_t
     python facefeat/train_seq.py --arch codec --model t --out <runs>/codec_t --n-q 8 --K 256
 
-データ: seqdata.py のキャッシュ（(1) の正規化したベクトル、25 Hz）。入力 = 86 次元 ＋ 顔の有無の 1 次元。
-- tdnn: 現在と 1・2・4・8 フレーム先の (1) を予測（自己回帰的な予測符号化）。出力 128 次元・25 Hz
-- codec: 入力そのものを復元（12.5 Hz のトークン、RVQ。使うコードブックの数は学習中にランダム）
-どちらも、符号化の出力（codec は量子化の後）を 10 秒の窓で平均したものから話者を当てる敵を置き、勾配を反転する
-（重み ``--adv`` を最初の 2 割で 0 から上げる）。``--adv-mode confusion`` では反転の代わりに、敵（重みは止める）の
-出力を一様分布に近づける損失（下限 log 話者数）を符号化の側に掛ける（反転は敵の損失を上限なく大きくでき、学習の終盤に
-崩れることがあったため）。評価は検証の話者で、(1) の群ごとの復元の相関と L1。
+Data: seqdata.py's cache (normalized (1) vectors, 25 Hz). Input = 86 dims + 1 dim for face presence.
+- tdnn: predict (1) at the current frame and 1, 2, 4, 8 frames ahead (autoregressive predictive coding). Output 128
+  dims, 25 Hz
+- codec: reconstruct the input itself (12.5 Hz tokens, RVQ; the number of codebooks used is random during training)
+Both put an adversary that predicts the speaker from the encoder output (after quantization for codec) averaged over
+a 10 s window, with gradient reversal (weight ``--adv`` ramped up from 0 over the first 20%). With
+``--adv-mode confusion``, instead of reversal, the encoder gets a loss pushing the adversary's output (adversary
+weights frozen) toward the uniform distribution (lower bound log #speakers) (reversal can grow the adversary's loss
+without bound, and training sometimes collapsed late). Evaluation on val speakers: per-group reconstruction
+correlation and L1 of (1).
 """
 
 from __future__ import annotations
@@ -36,7 +40,7 @@ GROUP_SLICES = {"emo": slice(0, 7), "va": slice(7, 9), "au": slice(9, 29), "bs":
 
 
 def group_metrics(pred, tgt, valid):
-    """pred・tgt [N,T,86]（正規化した値）→ 群ごとの相関（次元ごとの Pearson の平均）と L1。"""
+    """pred, tgt [N,T,86] (normalized values) -> per-group correlation (mean of per-dim Pearson) and L1."""
     v = valid.reshape(-1)
     p = pred.reshape(-1, pred.shape[-1])[v]
     t = tgt.reshape(-1, tgt.shape[-1])[v]
@@ -51,18 +55,22 @@ def group_metrics(pred, tgt, valid):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--arch", choices=["tdnn", "codec"], required=True)
-    ap.add_argument("--model", default="t", help="土台のモデル（t = py-feat v28、n = nano）")
-    ap.add_argument("--data", default=None, help="キャッシュの名前（既定 paraling_<model>。基準を引いた版は paraling_t_rb60）")
+    ap.add_argument("--model", default="t", help="base model (t = py-feat v28, n = nano)")
+    ap.add_argument("--data", default=None,
+                    help="cache name (default paraling_<model>; baseline-subtracted version: paraling_t_rb60)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--steps", type=int, default=60000)
     ap.add_argument("--bs", type=int, default=64)
     ap.add_argument("--win", type=int, default=250)
     ap.add_argument("--lr", type=float, default=5e-4)
-    ap.add_argument("--adv", type=float, default=0.5, help="話者の敵の勾配反転の重み（0 で敵なし）")
-    ap.add_argument("--adv-mode", default="grl", choices=["grl", "confusion"], help="敵の損失の符号化の側への返し方")
-    ap.add_argument("--adv-n", type=int, default=1, help="敵の数")
-    ap.add_argument("--adv-reset", type=int, default=0, help="この step ごとに敵を 1 つ初期化し直す（0 = しない）")
-    ap.add_argument("--adv-lr-mult", type=float, default=1.0, help="敵の学習率の倍率")
+    ap.add_argument("--adv", type=float, default=0.5,
+                    help="gradient-reversal weight of the speaker adversary (0 = no adversary)")
+    ap.add_argument("--adv-mode", default="grl", choices=["grl", "confusion"],
+                    help="how the adversary loss is fed back to the encoder")
+    ap.add_argument("--adv-n", type=int, default=1, help="number of adversaries")
+    ap.add_argument("--adv-reset", type=int, default=0,
+                    help="re-initialize one adversary every this many steps (0 = never)")
+    ap.add_argument("--adv-lr-mult", type=float, default=1.0, help="learning-rate multiplier for the adversaries")
     ap.add_argument("--n-q", type=int, default=8)
     ap.add_argument("--K", type=int, default=256)
     ap.add_argument("--commit", type=float, default=0.25)
@@ -75,7 +83,7 @@ def main():
     os.environ.setdefault("CUDA_VISIBLE_DEVICES", a.gpu)
     dev = torch.device("cuda")
     cap = torch.cuda.get_device_capability()[0]
-    # Pascal・Maxwell（1080 Ti・TITAN X）は fp16 がとても遅いので fp32 のまま
+    # Pascal/Maxwell (1080 Ti, TITAN X) are very slow at fp16, so stay in fp32
     amp = torch.bfloat16 if cap >= 8 else torch.float16 if cap >= 7 else torch.float32
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -87,7 +95,7 @@ def main():
     dv = SeqSet(CACHE / f"{tag}_dev.npz", a.win, speaker_index=tr.speaker_index)
     n_spk = len(tr.speaker_index)
     D = tr.x.shape[1]
-    print(f"学習の窓 {len(tr)}・話者 {n_spk}、検証の窓 {len(dv)}、D={D}、{amp}", flush=True)
+    print(f"train windows {len(tr)}, speakers {n_spk}, val windows {len(dv)}, D={D}, {amp}", flush=True)
     rng = np.random.default_rng(0)
     dv_idx = np.sort(rng.choice(len(dv), min(2000, len(dv)), replace=False))
 
@@ -101,7 +109,8 @@ def main():
         heads = None
         zdim = 128
         params = list(net.parameters())
-    # 敵: --adv-n 個を並べ（平均の損失）、--adv-reset ごとに 1 つずつ初期化し直す（特定の敵だけをだます符号化を防ぐ）
+    # Adversaries: --adv-n in parallel (mean loss), one re-initialized every --adv-reset steps (prevents an encoder
+    # that fools only a particular adversary)
     advs = torch.nn.ModuleList([SpeakerAdversary(zdim, n_spk) for _ in range(a.adv_n)]).to(dev)
     adv = advs
     opt = torch.optim.AdamW([{"params": params}, {"params": advs.parameters(), "lr": a.lr * a.adv_lr_mult}], lr=a.lr,
@@ -144,7 +153,7 @@ def main():
         opt.load_state_dict(c["opt"])
         sched.load_state_dict(c["sched"])
         step = c["step"]
-        print(f"再開: step {step}", flush=True)
+        print(f"resumed: step {step}", flush=True)
     run_aux: dict = {}
     while step < a.steps:
         net.train()
@@ -162,8 +171,8 @@ def main():
                         opt.state.pop(prm, None)
         conf = None
         if a.adv_mode == "confusion":
-            all_logits = [m_(z, zv, 0.0) for m_ in advs]          # 敵の学習（z からは勾配を返さない）
-            if lam > 0:                                            # 符号化の側: 重みを止めた敵の出力を一様に近づける
+            all_logits = [m_(z, zv, 0.0) for m_ in advs]          # adversary training (no gradient back into z)
+            if lam > 0:                                            # encoder: push frozen adversaries to uniform
                 conf = sum(-F.log_softmax(torch.func.functional_call(
                     m_, {k: v.detach() for k, v in m_.named_parameters()}, (z, zv, None)).float(), -1).mean()
                     for m_ in advs) / len(advs) - math.log(n_spk)

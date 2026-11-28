@@ -1,10 +1,11 @@
-"""(1) の正規化の係数（平均・標準偏差）を、学習の分割の顔の特徴の時系列から求める。
+"""Compute the normalization coefficients (mean, std) of (1) from the face-feature time series of the training split.
 
-    python facefeat/stats.py                 # → src/fujielab_fer/assets/paraling_stats_{t,n}.json
+    python facefeat/stats.py                 # -> src/fujielab_fer/assets/paraling_stats_{t,n}.json
 
-- 学習の分割（data.split_of）の、顔があるフレームを 5 フレームおき（0.2 秒）に集める
-- コーパスごとの重みをそろえる（Seamless が量で大半を占めても、平均がそれに引っ張られないように）
-- 全部の群（任意の ``pos`` も含む）について求め、使うときに ``Normalizer.default(groups=...)`` で取り出す
+- Collect frames with a face from the training split (data.split_of), every 5th frame (0.2 s)
+- Equalize the weight of each corpus (so the mean is not pulled toward Seamless, which dominates by volume)
+- Compute for all groups (including the optional ``pos``); select them at use time with
+  ``Normalizer.default(groups=...)``
 """
 
 from __future__ import annotations
@@ -33,25 +34,25 @@ def main():
     ap.add_argument("--out", default=str(ROOT / "src" / "fujielab_fer" / "assets"))
     a = ap.parse_args()
     files = data.list_files(splits=("train",))
-    print(f"学習の分割: {len(files)} 本", flush=True)
+    print(f"training split: {len(files)} files", flush=True)
     for model in ("t", "n"):
         xs, corpus = [], []
         for f, meta in files:
             x, v = data.load_paraling(f, model, ALL)
             x = x[v][:: a.stride]
             xs.append(x)
-            corpus += [meta["corpus"].split("_")[0]] * len(x)       # mhhs_hh・mhhs_hs は mhhs にまとめる
+            corpus += [meta["corpus"].split("_")[0]] * len(x)       # merge mhhs_hh and mhhs_hs into mhhs
         x = np.concatenate(xs)
         corpus = np.array(corpus)
         cnt = collections.Counter(corpus.tolist())
         w = np.array([1.0 / cnt[c] for c in corpus])
         st = Normalizer.fit(x, feature_names(ALL), w, model=model, frames=dict(cnt), stride=a.stride,
                             created=time.strftime("%Y-%m-%d"),
-                            note="コーパスごとの重みをそろえた平均・標準偏差（学習の分割、顔があるフレーム）")
+                            note="mean/std with equal weight per corpus (training split, frames with a face)")
         p = Path(a.out) / f"paraling_stats_{model}.json"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(st, ensure_ascii=False, indent=1))
-        print(f"{p}: {len(x)} フレーム {dict(cnt)}", flush=True)
+        print(f"{p}: {len(x)} frames {dict(cnt)}", flush=True)
 
 
 if __name__ == "__main__":

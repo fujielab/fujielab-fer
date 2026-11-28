@@ -1,4 +1,5 @@
-"""学習のスクリプト用: モデルの本体は ``fujielab_fer.seqmodels``（ライブラリ・Web デモからも使う）。"""
+"""For the training scripts: the models themselves live in ``fujielab_fer.seqmodels`` (also used by the library and
+the web demo)."""
 
 from fujielab_fer.seqmodels import (  # noqa: F401
     APCHeads,

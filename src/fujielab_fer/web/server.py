@@ -1,31 +1,34 @@
-"""Web UI のデモのサーバー（FastAPI ＋ WebSocket）。
+"""Web UI demo server (FastAPI + WebSocket).
 
-ブラウザがカメラの映像を自分で表示し、JPEG のフレームを WebSocket で送る → サーバーは表情などの結果（JSON）だけを
-返す → ブラウザが映像の上に重ねて描く。映像はカメラの fps のまま滑らかに動き、結果は推論の速さで更新される。
-ブラウザは結果が返るまで次のフレームを送らない（常に 1 枚だけ送る）ので、処理が遅くても遅延が溜まらない。
+The browser shows the camera video itself and sends JPEG frames over a WebSocket; the server returns only the results
+(expressions etc., as JSON) and the browser draws them over the video. The video stays smooth at the camera's frame
+rate while the results update at the inference rate. The browser does not send the next frame until the result comes
+back (only one frame in flight), so latency does not pile up even when processing is slow.
 
     uv sync --extra web
     uv run fujielab-fer-web                     # http://localhost:8000
-    # 別の PC のブラウザから: ssh -L 8000:localhost:8000 silver1 して http://localhost:8000 を開く
-    uv run fujielab-fer-web --host 0.0.0.0 --ssl   # LAN から直接（カメラには HTTPS が要るので自己署名の証明書）
+    # from a browser on another PC: ssh -L 8000:localhost:8000 <server>, then open http://localhost:8000
+    uv run fujielab-fer-web --host 0.0.0.0 --ssl   # directly from the LAN (the camera needs HTTPS: self-signed cert)
 
-プロトコル:
-- ブラウザ → サーバー（binary）: フレームの番号（uint32、little endian）＋ JPEG
-- ブラウザ → サーバー（text）: ``{"type": "config", "detect_interval": 1, "smoothing": 0.5, "mesh": true}``
-- サーバー → ブラウザ（text）: ``{"type": "hello", ...}``（接続したとき）・``{"type": "result", "id", "w", "h", "faces",
+Protocol:
+- browser -> server (binary): frame number (uint32, little endian) + JPEG
+- browser -> server (text): ``{"type": "config", "detect_interval": 1, "smoothing": 0.5, "mesh": true}``
+- server -> browser (text): ``{"type": "hello", ...}`` (on connect), ``{"type": "result", "id", "w", "h", "faces",
   "timings", "codec"}``
 
-動画の入力: カメラの代わりに、研究室のコーパス（MHHS・Tabidachi・Seamless）の対話の動画をブラウザで再生し、同じように
-送る（``samples.py``。サーバーが裏でブラウザ向けに変換しておく。``/api/samples``・``/samples/<id>.mp4``）。
+Video input: instead of the camera, the browser can play dialogue videos from the lab's corpora (MHHS, Tabidachi,
+Seamless) and send them the same way (``samples.py``; the server converts them for the browser in the background;
+``/api/samples``, ``/samples/<id>.mp4``).
 
-``--codec <run の dir>`` を付けると、(4b) のトークナイザで「符号化 → 復号」した結果も返す（選んだ顔の (1) の特徴を
-25 Hz にそろえ、2 フレームごとにトークンにして復号する。``codec``: ``{"frames": [{"i", "valid", "orig", "rec"}],
-"codes": [[n_q 個] ...]}``）。ブラウザは元と復号を並べて描き、トークンを帯で描く。設定 ``{"type": "config",
-"codec_nq": 4, "select": <顔の id>}`` で、使うコードブックの数・追う顔を変える。
+With ``--codec <run dir>``, the server also returns the result of encoding -> decoding with the (4b) tokenizer (the
+selected face's (1) features are aligned to 25 Hz, tokenized every 2 frames and decoded; ``codec``: ``{"frames":
+[{"i", "valid", "orig", "rec"}], "codes": [[n_q values] ...]}``). The browser draws the original and the decoded
+features side by side, and the tokens as a strip. The config ``{"type": "config", "codec_nq": 4, "select": <face id>}``
+changes the number of codebooks used and the face to follow.
 """
 
-# FastAPI は型注釈で引数の種類を決める。関数の中で import した WebSocket を解決できるよう、
-# from __future__ import annotations は使わない
+# FastAPI decides parameter kinds from type annotations. Do not use `from __future__ import annotations`, so that the
+# WebSocket imported inside a function can be resolved
 import argparse
 import asyncio
 import json
@@ -60,7 +63,8 @@ def _face_payload(f, mesh: bool) -> dict:
 
 
 def _codec_frames(fs_frames, outs, norm, offsets):
-    """FeatureFrame と CodecStream の出力 → ブラウザへ送るフレームのリスト。復元は基準を足し戻して元の尺度にする。"""
+    """FeatureFrame and CodecStream outputs -> list of frames for the browser. The reconstruction gets the baseline
+    added back so it is on the original scale."""
     from ..stream import paraling_to_dict
 
     def rnd(d):
@@ -101,7 +105,7 @@ def create_app(fer, workers: int = 2, codec=None, samples=None):
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
-    # 動画の入力（samples.py）: 一覧・変換の開始・変換した動画（Range に対応した FileResponse）
+    # video input (samples.py): list, start conversion, converted video (FileResponse supports Range)
     @app.get("/api/samples")
     async def sample_list():
         return {"samples": samples.listing() if samples else []}
@@ -132,7 +136,7 @@ def create_app(fer, workers: int = 2, codec=None, samples=None):
 
             fs = FaceFeatureStream(codec.info["model"], baseline_tau=codec.info["baseline_tau"])
             cs = CodecStream(codec.net, codec.info, codec.device, codec.context)
-            pending = []                  # トークンを待っているフレーム（FeatureFrame）
+            pending = []                  # frames (FeatureFrame) waiting for a token
         loop = asyncio.get_running_loop()
         await ws.send_text(json.dumps({"type": "hello", **info}))
 
@@ -197,7 +201,7 @@ def create_app(fer, workers: int = 2, codec=None, samples=None):
                 fid = struct.unpack("<I", data[:4])[0]
                 r = await loop.run_in_executor(pool, process, data[4:])
                 if r is None:
-                    await ws.send_text(json.dumps({"type": "error", "id": fid, "message": "JPEG を読めません"}))
+                    await ws.send_text(json.dumps({"type": "error", "id": fid, "message": "cannot decode JPEG"}))
                     continue
                 shape, faces, t, cod = r
                 msg = {"type": "result", "id": fid, "w": shape[1], "h": shape[0], "faces": faces,
@@ -212,7 +216,7 @@ def create_app(fer, workers: int = 2, codec=None, samples=None):
 
 
 def self_signed_cert(host_names: list[str]) -> tuple[str, str]:
-    """自己署名の証明書（openssl の CLI で作る）。LAN の別の PC からカメラを使うには HTTPS が要るため。"""
+    """Self-signed certificate (made with the openssl CLI). Using the camera from another PC on the LAN needs HTTPS."""
     d = Path(os.environ.get("FUJIELAB_FER_CACHE", Path.home() / ".cache" / "fujielab_fer")) / "web"
     d.mkdir(parents=True, exist_ok=True)
     cert, key = d / "cert.pem", d / "key.pem"
@@ -226,30 +230,31 @@ def self_signed_cert(host_names: list[str]) -> tuple[str, str]:
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 にすると LAN から（そのときは --ssl も）")
+    ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to accept connections from the LAN (then also use --ssl)")
     ap.add_argument("--port", type=int, default=8000)
-    ap.add_argument("--ssl", action="store_true", help="自己署名の証明書で HTTPS にする")
+    ap.add_argument("--ssl", action="store_true", help="serve HTTPS with a self-signed certificate")
     ap.add_argument("--certfile", default=None)
     ap.add_argument("--keyfile", default=None)
     ap.add_argument("--device", default=None)
     ap.add_argument("--det-size", type=int, default=640)
     ap.add_argument("--det-backend", default="auto", choices=["auto", "tensorrt", "cuda", "cpu"])
     ap.add_argument("--max-faces", type=int, default=0)
-    ap.add_argument("--weights", default=None, help="表情のモデルの重み（省略時は py-feat v28。蒸留した生徒の safetensors も可）")
-    ap.add_argument("--no-compile", action="store_true", help="torch.compile を使わない（起動が速い）")
+    ap.add_argument("--weights", default=None, help="expression model weights (default: py-feat v28; a distilled student's safetensors also works)")
+    ap.add_argument("--no-compile", action="store_true", help="do not use torch.compile (faster startup)")
     ap.add_argument("--samples-per", type=int, default=3,
-                    help="動画の入力: コーパス（MHHS 人同士・人とシステム、Tabidachi、Seamless）ごとの本数（0 で無し）")
-    ap.add_argument("--sample-start", type=float, default=60.0, help="動画の入力: 元の動画の何秒目から")
-    ap.add_argument("--sample-duration", type=float, default=180.0, help="動画の入力: 何秒分（繰り返し再生する）")
+                    help="video input: number of videos per corpus (MHHS human-human / human-system, Tabidachi, "
+                         "Seamless; 0 = none)")
+    ap.add_argument("--sample-start", type=float, default=60.0, help="video input: start time in the source video (s)")
+    ap.add_argument("--sample-duration", type=float, default=180.0, help="video input: duration (s; played in a loop)")
     ap.add_argument("--codec", default=None,
-                    help="(4b) のトークナイザ（train_seq.py の run の dir か last.pt）。符号化 → 復号の結果も表示する")
+                    help="(4b) tokenizer (a train_seq.py run dir or last.pt); also shows the encode -> decode result")
     a = ap.parse_args(argv)
 
     import uvicorn
 
     from ..recognizer import FaceExpressionRecognizer
 
-    print("[fujielab-fer-web] モデルの準備中（torch.compile は初回に 1 分ほど）...", flush=True)
+    print("[fujielab-fer-web] preparing the models (torch.compile takes about 1 min the first time)...", flush=True)
     fer = FaceExpressionRecognizer(weights=a.weights, device=a.device, det_size=a.det_size, det_backend=a.det_backend,
                                    max_faces=a.max_faces, compile=not a.no_compile)
     codec = None
@@ -257,18 +262,18 @@ def main(argv=None):
         from ..stream import CodecStream
 
         codec = CodecStream.load(a.codec, device=fer.device)
-        print(f"[fujielab-fer-web] トークナイザ: {a.codec}（土台 {codec.info['model']}、n_q {codec.info['n_q']}、"
-              f"基準の引き算 {codec.info['baseline_tau']}）", flush=True)
+        print(f"[fujielab-fer-web] tokenizer: {a.codec} (base {codec.info['model']}, n_q {codec.info['n_q']}, "
+              f"baseline subtraction {codec.info['baseline_tau']})", flush=True)
         if (codec.info["model"] == "t") != (a.weights is None):
-            print("  注意: トークナイザを学習した土台のモデルと、--weights のモデルが違う（t = 省略、n = nano）", flush=True)
+            print("  warning: the tokenizer was trained on a different base model than --weights (t = default, n = nano)", flush=True)
     samples = None
     if a.samples_per > 0:
         from .samples import SampleStore
 
         cache = Path(os.environ.get("FUJIELAB_FER_CACHE", Path.home() / ".cache" / "fujielab_fer")) / "web" / "samples"
         samples = SampleStore(cache, a.samples_per, a.sample_start, a.sample_duration)
-        samples.prepare_all()                 # 裏で変換しておく（済んだものは作り直さない）
-        print(f"[fujielab-fer-web] 動画の入力: {len(samples.items)} 本（{cache}）", flush=True)
+        samples.prepare_all()                 # convert in the background (finished ones are not rebuilt)
+        print(f"[fujielab-fer-web] video input: {len(samples.items)} videos ({cache})", flush=True)
     app = create_app(fer, codec=codec, samples=samples)
     ssl = {}
     if a.ssl or a.certfile:
@@ -276,13 +281,13 @@ def main(argv=None):
         ssl = {"ssl_certfile": cert, "ssl_keyfile": key}
     scheme = "https" if ssl else "http"
     host = "localhost" if a.host in ("127.0.0.1", "0.0.0.0") else a.host
-    print(f"[fujielab-fer-web] 準備完了（{fer.device}、検出 {fer.detector.backend} {a.det_size}）", flush=True)
-    print(f"  ブラウザで {scheme}://{host}:{a.port} を開く", flush=True)
+    print(f"[fujielab-fer-web] ready ({fer.device}, detector {fer.detector.backend} {a.det_size})", flush=True)
+    print(f"  open {scheme}://{host}:{a.port} in a browser", flush=True)
     if a.host == "127.0.0.1":
-        print(f"  別の PC からは: ssh -L {a.port}:localhost:{a.port} {socket.gethostname()} → "
+        print(f"  from another PC: ssh -L {a.port}:localhost:{a.port} {socket.gethostname()} -> "
               f"http://localhost:{a.port}", flush=True)
     elif not ssl:
-        print("  注意: HTTP では localhost 以外からカメラを使えない（ブラウザの制限）。--ssl を付ける", flush=True)
+        print("  warning: over HTTP the camera only works on localhost (browser restriction); add --ssl", flush=True)
     uvicorn.run(app, host=a.host, port=a.port, log_level="warning", ws_max_size=16 * 1024 * 1024, **ssl)
 
 

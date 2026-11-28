@@ -1,12 +1,14 @@
-"""顔の時系列の特徴の学習データにする動画の一覧（ラベルは使わない）。
+"""Lists of videos used as training data for the face time-series features (labels are not used).
 
-1 項目 = 1 人の顔が映る 1 本の動画（またはその一部の矩形）。``speaker`` は話者（個人性の漏れの評価・話者単位の分割に使う）、
-``group`` は学習・検証の分割の単位（同じ人・同じセッションが学習と検証にまたがらないように）。
+One item = one video showing one person's face (or a rectangle of it). ``speaker`` is the speaker (used for the
+identity-leakage evaluation and the speaker-level split); ``group`` is the unit of the train/val split (so that the
+same person or session does not appear in both).
 
-使わないもの（2026-10-06 の方針）:
-- Tabidachi・CEJC（ターンテイキングのベンチマークの評価に使っている）
-- 顔のベンチマークの評価の集合（DISFA・AIST・CK+・AMI など）
-- Hazumi の Zoom 版（2010・2012・2105。エージェントと並ぶ画面で、どちらが人か画像を見ずには決められない）
+Not used (policy of 2026-10-06):
+- Tabidachi, CEJC (used for evaluation in the turn-taking benchmark)
+- evaluation sets of the face benchmarks (DISFA, AIST, CK+, AMI, etc.)
+- the Zoom versions of Hazumi (2010, 2012, 2105; the person appears side by side with the agent, and which one is
+  the human cannot be decided without looking at the images)
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from pathlib import Path
 D2 = Path("/autofs/diamond2/share/corpus")
 D5 = Path("/autofs/diamond5/share/corpus")
 MHHS = D5 / "MHHS"
+# verdict values in MHHS/sessions.tsv ("accepted", "conditionally accepted"); kept in Japanese to match the file
 OK_VERDICT = ("採用", "条件付き採用")
 
 
@@ -29,7 +32,8 @@ def _item(corpus, path, speaker, group, crop=None, lang=None):
 
 
 def mhhs() -> list[dict]:
-    """MHHS: 人同士は追跡・補正済みの顔の動画（1 人 1 本）、人とシステムは画面の右（人のカメラ）を切り出す。"""
+    """MHHS: human-human uses the tracked and corrected face videos (one per person); human-system crops the right side
+    of the screen (the human's camera)."""
     import yaml
 
     items = []
@@ -54,8 +58,8 @@ def mhhs() -> list[dict]:
 
 
 def noxi() -> list[dict]:
-    """NoXi・NoXi-J: 専門家と初心者の 1 対 1。話者はセッションと役割（専門家は複数のセッションに出ることがあるが、
-    対応表は使わずセッション単位で分割する）。"""
+    """NoXi, NoXi-J: one-on-one expert/novice. Speaker = session and role (an expert may appear in several sessions,
+    but we split by session without using the mapping table)."""
     items = []
     for f in sorted(glob.glob(str(D5 / "Noxi" / "Noxi*" / "*" / "*" / "*.video.mp4"))):
         sess = Path(f).parent.name
@@ -65,7 +69,7 @@ def noxi() -> list[dict]:
 
 
 def hazumi() -> list[dict]:
-    """Hazumi の対面の版（1712・1902・1911）。ファイル名（例 1911F2001）が参加者。"""
+    """The face-to-face versions of Hazumi (1712, 1902, 1911). The file name (e.g. 1911F2001) is the participant."""
     items = []
     for d in ("Hazumi1712_video", "Hazumi1902_video", "Hazumi1911_video"):
         for f in sorted(glob.glob(str(D2 / "Hazumi" / "extracted" / d / "**" / "*.mp4"), recursive=True)):
@@ -75,8 +79,9 @@ def hazumi() -> list[dict]:
 
 
 def seamless(max_sec_per_speaker: float | None = None, splits=("train", "dev", "test")) -> list[dict]:
-    """Seamless Interaction（naturalistic）: 1 人の正面のアップ。ファイル名の P#### が話者。
-    ``max_sec_per_speaker`` を与えると、話者ごとに先頭からその秒数まで（話者の多様さを優先して量を抑える）。"""
+    """Seamless Interaction (naturalistic): frontal close-up of one person. P#### in the file name is the speaker.
+    With ``max_sec_per_speaker``, take only up to that many seconds from the start per speaker (limit volume in
+    favor of speaker diversity)."""
     items = []
     root = D5 / "seamless_interaction" / "raw" / "naturalistic"
     for split in splits:
@@ -85,7 +90,7 @@ def seamless(max_sec_per_speaker: float | None = None, splits=("train", "dev", "
             spk = f"seamless:{m.group(1)}" if m else f"seamless:{Path(f).stem}"
             items.append(_item("seamless", f, spk, spk, lang="en"))
     if max_sec_per_speaker:
-        # 長さは見ずに本数で抑える（1 本 平均 約 3 分）
+        # limit by file count without checking durations (about 3 min per file on average)
         per = max(1, int(round(max_sec_per_speaker / 180)))
         seen: dict = {}
         out = []
@@ -98,7 +103,8 @@ def seamless(max_sec_per_speaker: float | None = None, splits=("train", "dev", "
 
 
 def mosei() -> list[dict]:
-    """CMU-MOSEI（YouTube の独白）。話者の ID は無いので動画を話者とみなす（話者の評価には使わない）。"""
+    """CMU-MOSEI (YouTube monologues). There are no speaker IDs, so each video is treated as a speaker (not used for the
+    speaker evaluation)."""
     return [_item("mosei", f, f"mosei:{Path(f).stem}", f"mosei:{Path(f).stem}", lang="en")
             for f in sorted(glob.glob(str(D2 / "CMU-MOSEI" / "Raw" / "Videos" / "Full" / "Combined" / "*.mp4")))]
 
@@ -120,4 +126,4 @@ if __name__ == "__main__":
     its = build(sys.argv[1].split(",") if len(sys.argv) > 1 else list(SOURCES), seamless_max_sec=360)
     c = collections.Counter(i["corpus"] for i in its)
     s = collections.Counter(i["corpus"] for i in {i["speaker"]: i for i in its}.values())
-    print({k: (c[k], s[k]) for k in c}, "（本数、話者）")
+    print({k: (c[k], s[k]) for k in c}, "(files, speakers)")

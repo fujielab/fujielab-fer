@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="ja">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>fujielab-fer ライブデモ</title>
+<title data-i18n="page_title">fujielab-fer live demo</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/static/style.css">
 </head>
@@ -12,13 +12,17 @@
   <div class="brand">
     <span class="logo" aria-hidden="true"></span>
     <h1>fujielab-fer</h1>
-    <span class="sub">表情認識ライブデモ</span>
+    <span class="sub" data-i18n="subtitle">Facial expression recognition live demo</span>
   </div>
   <div class="stats">
-    <span id="conn" class="pill off">未接続</span>
+    <span id="conn" class="pill off">Not connected</span>
     <span class="stat"><b id="fps">–</b> fps</span>
-    <span class="stat">遅延 <b id="rtt">–</b> ms</span>
+    <span class="stat"><span data-i18n="latency">Latency</span> <b id="rtt">–</b> ms</span>
     <span class="stat server" id="server">–</span>
+    <span class="lang" role="group" aria-label="Language">
+      <button type="button" class="ghost small" data-lang="en" lang="en">English</button><button type="button"
+        class="ghost small" data-lang="ja" lang="ja">日本語</button>
+    </span>
   </div>
 </header>
 
@@ -28,65 +32,79 @@
       <video id="video" playsinline muted></video>
       <canvas id="overlay"></canvas>
       <div class="placeholder" id="placeholder">
-        <p>カメラ（または下の「入力」で選んだ対話の動画）の映像から、表情・valence/arousal・AU・視線・頭部姿勢を推定します。</p>
-        <button id="startBig" class="primary big">開始</button>
+        <p data-i18n="intro">Estimates facial expression, valence/arousal, action units, gaze and head pose from the camera
+          (or a dialogue video chosen under “Input” below).</p>
+        <button id="startBig" class="primary big" data-i18n="start">Start</button>
         <p class="hint-ok" id="phStatus" hidden></p>
-        <p class="hint" id="secureHint" hidden>このページは安全な接続（HTTPS か localhost）ではないため、ブラウザがカメラを使わせません。
-          <code>ssh -L 8000:localhost:8000 サーバー</code> で転送して <code>http://localhost:8000</code> を開くか、
-          サーバーを <code>--ssl</code> 付きで起動してください。</p>
+        <p class="hint" id="secureHint" hidden data-i18n-html="secure_hint">This page is not on a secure connection
+          (HTTPS or localhost), so the browser does not allow camera access. Forward the port with
+          <code>ssh -L 8000:localhost:8000 &lt;server&gt;</code> and open <code>http://localhost:8000</code>, or start
+          the server with <code>--ssl</code>.</p>
       </div>
     </div>
 
     <div class="card">
       <div class="card-head">
-        <h2>表情の推移 <span class="muted">直近 20 秒</span></h2>
+        <h2><span data-i18n="tl_title">Expression over time</span> <span class="muted" data-i18n="tl_window">last
+          20 s</span></h2>
         <div class="legend" id="legend"></div>
       </div>
       <canvas id="tlCanvas" class="timeline"></canvas>
     </div>
 
     <div class="controls">
-      <button id="startBtn" class="primary">開始</button>
-      <label title="カメラか、研究室のコーパスの対話の動画（サーバーが変換したものを繰り返し再生）">入力
-        <select id="srcSel"><option value="camera">カメラ</option></select></label>
-      <label id="camLabel">カメラ <select id="camSel"><option value="">既定</option></select></label>
-      <label class="chk" id="audioLabel" hidden><input id="audio" type="checkbox" checked>音声</label>
-      <label title="サーバーへ送る画像の長辺（小さいほど速い）">送信 <select id="sendSize">
+      <button id="startBtn" class="primary">Start</button>
+      <label data-i18n-title="src_tip" title="Camera, or a dialogue video from the lab's corpora (converted by the server, played in a loop)"><span
+          data-i18n="src">Input</span>
+        <select id="srcSel"><option value="camera" data-i18n="camera">Camera</option></select></label>
+      <label id="camLabel"><span data-i18n="camera">Camera</span> <select id="camSel"><option value=""
+            data-i18n="cam_default">Default</option></select></label>
+      <label class="chk" id="audioLabel" hidden><input id="audio" type="checkbox" checked><span
+          data-i18n="audio">Audio</span></label>
+      <label data-i18n-title="send_tip" title="Long side of the image sent to the server (smaller is faster)"><span
+          data-i18n="send">Send</span> <select id="sendSize">
         <option value="480">480</option><option value="640" selected>640</option><option value="960">960</option>
         <option value="1280">1280</option></select></label>
-      <label title="何フレームに 1 回顔を検出するか（間は追跡）">検出 <select id="detInt">
-        <option value="1" selected>毎回</option><option value="2">1/2</option><option value="3">1/3</option>
-        <option value="5">1/5</option></select></label>
-      <label title="出力の平滑化（右ほど滑らか・遅れる）">平滑化 <input id="smooth" type="range" min="0" max="0.9"
+      <label data-i18n-title="det_tip" title="Run face detection every N frames (tracking in between)"><span
+          data-i18n="det">Detect</span> <select id="detInt">
+        <option value="1" selected data-i18n="det_every">Every frame</option><option value="2">1/2</option><option
+          value="3">1/3</option><option value="5">1/5</option></select></label>
+      <label data-i18n-title="smooth_tip" title="Output smoothing (further right: smoother but more lag)"><span
+          data-i18n="smooth">Smoothing</span> <input id="smooth" type="range" min="0" max="0.9"
         step="0.1" value="0.5"></label>
-      <label class="chk"><input id="mirror" type="checkbox" checked>鏡像</label>
-      <label class="chk"><input id="showMesh" type="checkbox" checked>メッシュ</label>
-      <label class="chk"><input id="showGaze" type="checkbox" checked>視線</label>
-      <button id="recBtn" class="ghost" title="結果を JSONL で保存">● 記録</button>
-      <span class="fs-ctl" title="字・図の大きさ（スクリーンに映すときは大きく）">字
-        <button id="fsDown" class="ghost small" aria-label="字を小さく">−</button><button id="fsUp" class="ghost small"
-          aria-label="字を大きく">＋</button></span>
+      <label class="chk"><input id="mirror" type="checkbox" checked><span data-i18n="mirror">Mirror</span></label>
+      <label class="chk"><input id="showMesh" type="checkbox" checked><span data-i18n="mesh">Mesh</span></label>
+      <label class="chk"><input id="showGaze" type="checkbox" checked><span data-i18n="gaze">Gaze</span></label>
+      <button id="recBtn" class="ghost" data-i18n-title="rec_tip" title="Save the results as JSONL">● Record</button>
+      <span class="fs-ctl" data-i18n-title="fs_tip" title="Size of text and figures (enlarge when projecting)"><span
+          data-i18n="fs">Size</span>
+        <button id="fsDown" class="ghost small" data-i18n-aria="fs_down" aria-label="Smaller text">−</button><button
+          id="fsUp" class="ghost small" data-i18n-aria="fs_up" aria-label="Larger text">＋</button></span>
     </div>
 
     <div class="timings" id="timings"></div>
 
     <div class="card codec" id="codecCard" hidden>
       <div class="codec-head">
-        <h2>符号化 → 復号 <span class="muted" id="codecInfo"></span></h2>
+        <h2><span data-i18n="codec_title">Encode → decode</span> <span class="muted" id="codecInfo"></span></h2>
         <div class="codec-ctl">
-          <label title="使うコードブックの数（少ないほどビットレートが低い）">コードブック <select id="codecNq"></select></label>
+          <label data-i18n-title="codec_nq_tip" title="Number of codebooks used (fewer = lower bitrate)"><span
+              data-i18n="codec_nq">Codebooks</span> <select id="codecNq"></select></label>
           <span class="muted" id="codecRate"></span>
         </div>
       </div>
-      <p class="codec-note">選んだ顔の特徴（表情・AU・ブレンドシェイプ・頭の向き・視線）を 25 Hz にそろえ、12.5 Hz のトークンに
-        符号化してから復号したもの。左右の顔と下の線が近いほど、トークンにその情報が残っている。</p>
+      <p class="codec-note" data-i18n="codec_note">The selected face's features (expression, AUs, blendshapes, head pose,
+        gaze), aligned to 25 Hz, encoded into 12.5 Hz tokens and decoded again. The closer the two faces and the lines
+        below, the more of that information the tokens keep.</p>
       <div class="faces">
-        <figure><canvas id="faceOrig"></canvas><figcaption>元の特徴</figcaption></figure>
-        <figure><canvas id="faceRec"></canvas><figcaption>トークンから復号</figcaption></figure>
+        <figure><canvas id="faceOrig"></canvas><figcaption data-i18n="face_orig">Original features</figcaption></figure>
+        <figure><canvas id="faceRec"></canvas><figcaption data-i18n="face_rec">Decoded from tokens</figcaption></figure>
       </div>
-      <h2>推移 <span class="muted">直近 10 秒（実線 = 元、破線 = 復号、右端の数字 = 相関）</span></h2>
+      <h2><span data-i18n="ctl_title">Over time</span> <span class="muted" data-i18n="ctl_note">last 10 s (solid =
+        original, dashed = decoded, right-hand numbers = correlation)</span></h2>
       <canvas id="codecTl" class="codec-tl"></canvas>
-      <h2>トークン <span class="muted">行 = コードブック、色 = コードの番号</span></h2>
+      <h2><span data-i18n="tok_title">Tokens</span> <span class="muted" data-i18n="tok_note">rows = codebooks, color =
+        code index</span></h2>
       <canvas id="tokCanvas" class="tokens"></canvas>
     </div>
   </section>
@@ -96,7 +114,7 @@
       <div class="now-head">
         <div>
           <div class="label-ja" id="labelJa">–</div>
-          <div class="label-en" id="labelEn">顔が見つかるとここに出ます</div>
+          <div class="label-en" id="labelEn">Shown here when a face is detected</div>
         </div>
         <div class="face-id" id="faceId"></div>
       </div>
@@ -105,28 +123,29 @@
 
     <div class="card va-card">
       <div class="va-col">
-        <h2>Valence・Arousal</h2>
+        <h2 data-i18n="va_title">Valence / Arousal</h2>
         <canvas id="vaCanvas" class="va"></canvas>
         <div class="va-num"><span>V <b id="vNum">–</b></span><span>A <b id="aNum">–</b></span></div>
       </div>
       <div class="pose-col">
-        <h2>頭部姿勢・視線</h2>
+        <h2 data-i18n="pose_title">Head pose &amp; gaze</h2>
         <dl class="pose">
-          <dt>顔 上下</dt><dd id="pPitch">–</dd>
-          <dt>顔 左右</dt><dd id="pYaw">–</dd>
-          <dt>顔 傾き</dt><dd id="pRoll">–</dd>
-          <dt>視線 上下</dt><dd id="gPitch">–</dd>
-          <dt>視線 左右</dt><dd id="gYaw">–</dd>
+          <dt data-i18n="p_pitch">Head up/down</dt><dd id="pPitch">–</dd>
+          <dt data-i18n="p_yaw">Head left/right</dt><dd id="pYaw">–</dd>
+          <dt data-i18n="p_roll">Head tilt</dt><dd id="pRoll">–</dd>
+          <dt data-i18n="g_pitch">Gaze up/down</dt><dd id="gPitch">–</dd>
+          <dt data-i18n="g_yaw">Gaze left/right</dt><dd id="gYaw">–</dd>
         </dl>
-        <p class="note">左右は本人から見た向き</p>
+        <p class="note" data-i18n="pose_note">Left/right as seen by the person</p>
       </div>
     </div>
 
     <div class="card wide au-card">
-      <h2>顔の動き（Action Unit） <span class="muted">確率 0.5 以上の動きを矢印と名前で示す</span></h2>
+      <h2><span data-i18n="au_title">Facial action units (AUs)</span> <span class="muted" data-i18n="au_note">arrows
+        and names show AUs with probability ≥ 0.5</span></h2>
       <canvas id="auCanvas" class="auface"></canvas>
       <details class="au-nums">
-        <summary>AU の番号と確率</summary>
+        <summary data-i18n="au_summary">AU numbers and probabilities</summary>
         <div class="aus" id="auList"></div>
       </details>
     </div>

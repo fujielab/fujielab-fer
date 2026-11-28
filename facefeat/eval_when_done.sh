@@ -1,14 +1,14 @@
 #!/bin/bash
-# run が終わったら（log.jsonl に最後の step の評価が出たら）eval_round.py に掛ける。
-#   bash facefeat/eval_when_done.sh <run の名前> [特徴の名前の後ろに付ける @k ...]
-#   例: bash facefeat/eval_when_done.sh codec_t "" @2 @4
-# 結果の jsonl は EVAL_OUT（省略時は eval_round.py の既定）。
+# When a run finishes (the last step's evaluation appears in log.jsonl), run eval_round.py on it.
+#   bash facefeat/eval_when_done.sh <run name> [@k suffixes appended to the feature name ...]
+#   e.g.: bash facefeat/eval_when_done.sh codec_t "" @2 @4
+# Results go to the jsonl EVAL_OUT (default: eval_round.py's default).
 set -u
 NAME=$1; shift
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 D=/autofs/diamond5/share/users/fujie/work/fujielab-fer-data
 RUN=$D/runs/$NAME
-until [ -f "$RUN/args.json" ]; do sleep 60; done      # まだ始まっていない run（k-means の後に始まるものなど）
+until [ -f "$RUN/args.json" ]; do sleep 60; done      # runs that have not started yet (e.g. ones that start after k-means)
 STEPS=$(python3 -c "import json;print(json.load(open('$RUN/args.json'))['steps'])")
 until grep -q "\"step\": $STEPS[,}]" "$RUN/log.jsonl" 2>/dev/null; do sleep 60; done
 sleep 30

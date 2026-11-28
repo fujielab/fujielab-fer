@@ -1,8 +1,8 @@
 #!/bin/bash
-# 1 枚の GPU で、蒸留の学習を順に（前が終わってから次を）走らせる。
-#   bash distill/run_queue.sh <GPU> <名前1> "<train.py の引数1>" [<名前2> "<引数2>" ...]
-#   例: bash distill/run_queue.sh 0 femto_t512 "--backbone convnextv2_femto.fcmae_ft_in1k" pico_t512 "--backbone ..."
-# 各 run の出力・pid は distill/run.sh と同じ（$RUNS/<名前>/）。キュー全体を止める: kill -- -$(cat $RUNS/queue_gpu<GPU>.pid)
+# Run distillation training jobs sequentially on one GPU (each starts after the previous one finishes).
+#   bash distill/run_queue.sh <GPU> <name1> "<train.py args1>" [<name2> "<args2>" ...]
+#   e.g.: bash distill/run_queue.sh 0 femto_t512 "--backbone convnextv2_femto.fcmae_ft_in1k" pico_t512 "--backbone ..."
+# Output and pid of each run are the same as distill/run.sh ($RUNS/<name>/). Stop the whole queue: kill -- -$(cat $RUNS/queue_gpu<GPU>.pid)
 set -eu
 GPU=$1; shift
 REPO=$(cd "$(dirname "$0")/.." && pwd)

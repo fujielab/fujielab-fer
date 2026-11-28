@@ -1,6 +1,7 @@
-"""学習した符号化器（train_seq.py の tdnn・codec、train_proj.py の proj、train_hubert.py の hubert）を、抽出した npz に掛ける（プローブ・評価用）。
+"""Apply trained encoders (tdnn/codec from train_seq.py, proj from train_proj.py, hubert from train_hubert.py) to
+extracted npz files (for probing and evaluation).
 
-    encode_file("<run の dir>", npz) → (z [T, d], valid [T])   25 Hz にそろえる（codec の 12.5 Hz は 2 回ずつ繰り返す）
+    encode_file("<run dir>", npz) -> (z [T, d], valid [T])   aligned to 25 Hz (codec's 12.5 Hz is repeated twice)
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ sys.path.insert(0, str(ROOT / "facefeat"))
 sys.path.insert(0, str(ROOT / "src"))
 
 
-# 畳み込みの TF32（cuDNN の既定）の丸めの誤差を、学習したモデルが大きくする（潜在で 0.1 ほど。量子化のコードが変わる）
+# The trained models amplify the rounding error of TF32 convolutions (cuDNN default) (about 0.1 in the latent;
+# quantization codes change)
 torch.backends.cudnn.allow_tf32 = False
 
 
@@ -27,7 +29,7 @@ def load(run: str):
 
     c = torch.load(Path(run) / "last.pt", map_location="cpu", weights_only=False)
     a = c["args"]
-    if "targets" in a:                                   # (4a) HuBERT 型（train_hubert.py）
+    if "targets" in a:                                   # (4a) HuBERT-style (train_hubert.py)
         from models import FaceHubert
 
         net = FaceHubert(c["in_dim"], a["d"], a["layers"], c["n_units"], a["causal"])
@@ -66,7 +68,7 @@ def encode_file(run: str, f, n_q: int | None = None):
     z = Normalizer.default(a["model"])(x)
     z[~v] = 0.0
     tag = a.get("data") or ""
-    if "_rb" in tag:                               # 基準を引いた版で学習したモデル
+    if "_rb" in tag:                               # model trained on the baseline-subtracted version
         from fujielab_fer.features import RunningBaseline
 
         z = RunningBaseline(z.shape[1], tau=float(tag.split("_rb")[1])).apply(z, v)
@@ -75,7 +77,7 @@ def encode_file(run: str, f, n_q: int | None = None):
     inp = torch.from_numpy(np.concatenate([z, v[:, None].astype(np.float32)], -1)[:T])[None].to(dev)
     if a["arch"] == "tdnn":
         e = net(inp)[0].cpu().numpy()
-    elif a["arch"] == "hubert":                            # 最終層（n_q に層の番号を渡すとその層）
+    elif a["arch"] == "hubert":                            # last layer (a layer index as n_q selects it)
         bidir = not a["causal"]
         e = chunked(lambda u: net.features(u, n_q).float(), inp, right=bidir)[0]
         e = e.repeat_interleave(2, 0).cpu().numpy()
@@ -86,8 +88,9 @@ def encode_file(run: str, f, n_q: int | None = None):
 
 
 def chunked(fn, inp, chunk: int = 4000, ctx: int = 1500, right: bool = False):
-    """長い入力 [1,T,D]（25 Hz、T は偶数）を、前（双方向なら後ろも）に ``ctx`` フレームの文脈を付けた区切りで通す
-    （注意の窓が 64 トークン × 層の数 < ctx/2 なので、結果は全体を一度に通したのと同じ）。出力は 12.5 Hz [1,T/2,d]。"""
+    """Run a long input [1,T,D] (25 Hz, T even) in chunks with ``ctx`` frames of context before (and after, if
+    bidirectional) (the attention window, 64 tokens x number of layers, is < ctx/2, so the result equals running the
+    whole input at once). Output is 12.5 Hz [1,T/2,d]."""
     T = inp.shape[1]
     if T <= chunk + 2 * ctx:
         return fn(inp)
@@ -102,8 +105,8 @@ def chunked(fn, inp, chunk: int = 4000, ctx: int = 1500, right: bool = False):
 
 @torch.no_grad()
 def decode_file(run: str, f, n_q: int | None = None):
-    """codec: 符号化 → 量子化 → 復号した (1) [T, 86]（モデルの入力と同じ空間: 正規化した値、rb の版は基準を引いた値）と、
-    その目標（モデルの入力）と valid。"""
+    """codec: (1) after encode -> quantize -> decode [T, 86] (same space as the model input: normalized values, or
+    baseline-subtracted values for the rb version), its target (the model input), and valid."""
     import data
     from fujielab_fer.features import Normalizer, RunningBaseline
 
@@ -119,7 +122,7 @@ def decode_file(run: str, f, n_q: int | None = None):
     T = len(z) - len(z) % 2
     inp = torch.from_numpy(np.concatenate([z, v[:, None].astype(np.float32)], -1)[:T])[None].to(dev)
     q = chunked(lambda u: net.rvq(net.encode_latent(u).float(), n_q)[0], inp)
-    # 復号の側も因果的: 量子化した系列を区切って復号する（前の文脈を付ける）
+    # The decoder is causal too: decode the quantized sequence in chunks (with preceding context)
     rec = []
     Tq, ch, ctx = q.shape[1], 2000, 750
     for s in range(0, Tq, ch):

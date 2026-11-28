@@ -1,12 +1,13 @@
-"""蒸留の学習データ: コーパスの画像・動画から顔を検出し、py-feat と同じ切り出しの 256×256 のチップを JPEG で貯める。
+"""Distillation training data: detect faces in corpus images/videos and store 256x256 chips, cropped the same way as
+py-feat, as JPEG.
 
     python distill/extract_faces.py --out /home/fujie/data/fer_distill --workers 6 --gpus 0,1
 
-ラベルは使わない（教師 = py-feat v28 の出力を学習のときにその場で作る）。評価に使うコーパス（AffectNet の val・
-RAF-DB の test・DISFA・EmotioNet・CK+・JAFFE・AIST・FER2013・ExpW）は使わない。
+No labels are used (teacher = py-feat v28 outputs, computed on the fly during training). Corpora used for evaluation
+(AffectNet val, RAF-DB test, DISFA, EmotioNet, CK+, JAFFE, AIST, FER2013, ExpW) are not used.
 
-出力: ``<out>/<source>/w<k>.bin``（JPEG を連結）と ``w<k>.idx.jsonl``（1 顔 1 行: offset・length・元の場所・枠など）。
-``w<k>.done`` に終わった項目を書くので、止めても続きから再開できる。
+Output: ``<out>/<source>/w<k>.bin`` (concatenated JPEGs) and ``w<k>.idx.jsonl`` (one line per face: offset,
+length, source location, box, etc.). Finished items are written to ``w<k>.done``, so a stopped run can resume.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ C2 = Path("/autofs/diamond2/share/corpus")
 
 
 def build_items() -> list[dict]:
-    """(source, path, kind, 抜き出し方) の一覧。"""
+    """List of (source, path, kind, sampling)."""
     items = []
 
     def add(source, paths, kind, **kw):
@@ -34,7 +35,7 @@ def build_items() -> list[dict]:
     add("affectnet_train", glob.glob(str(C2 / "AffectNet/train_set/images/*.jpg")), "image", max_faces=1)
     add("raf_train", [p for p in glob.glob(str(C2 / "RAF/extracted/basic/Image/original/train_*.jpg"))], "image",
         max_faces=1)
-    # 長い動画はキーフレームだけ（MOSEI は約 8 秒に 1 枚 → 全部、Hazumi は約 1 秒に 1 枚 → 1 枚おき）
+    # long videos: keyframes only (MOSEI has about 1 per 8 s -> all; Hazumi about 1 per s -> every other one)
     add("mosei", glob.glob(str(C2 / "CMU-MOSEI/Raw/Videos/Full/Combined/*.mp4")), "video", stride=1, max_frames=120,
         max_faces=2)
     add("hazumi", glob.glob(str(C2 / "Hazumi/extracted/Hazumi*_video/**/*.mp4"), recursive=True), "video",
@@ -44,7 +45,7 @@ def build_items() -> list[dict]:
         meld += glob.glob(str(C2 / "MELD/MELD.Raw" / d / "*.mp4"))
     add("meld", meld, "clip", n_frames=3, max_faces=4)
     add("cremad", glob.glob(str(C2 / "CREMA-D/VideoFlash/*.flv")), "clip", n_frames=3, max_faces=1)
-    # RAVDESS: 01 = 映像＋音声、02 = 映像のみ（同じ映像）→ 02 だけ
+    # RAVDESS: 01 = video + audio, 02 = video only (same video) -> 02 only
     add("ravdess", glob.glob(str(C2 / "RAVDESS/Video_*_Actor_*/Actor_*/02-*.mp4")), "clip", n_frames=4, max_faces=1)
     return items
 
@@ -54,7 +55,7 @@ def item_key(it) -> str:
 
 
 def _keyframes(path: str, stride: int, max_frames: int):
-    """ffmpeg でキーフレーム（I フレーム）だけを復号する（全フレームを復号するより桁違いに速い）。"""
+    """Decode only keyframes (I-frames) with ffmpeg (orders of magnitude faster than decoding all frames)."""
     import subprocess
 
     import cv2
@@ -84,7 +85,7 @@ def _keyframes(path: str, stride: int, max_frames: int):
 
 
 def frames_of(it):
-    """(frame の番号, BGR の画像) を順に返す（video はキーフレームの番号）。"""
+    """Yield (frame index, BGR image) in order (keyframe indices for video)."""
     import cv2
 
     if it["kind"] == "image":
@@ -95,14 +96,14 @@ def frames_of(it):
     if it["kind"] == "video":
         yield from _keyframes(it["path"], it.get("stride", 1), it["max_frames"])
         return
-    # 短いクリップ: 先頭から順に復号して、等間隔の n_frames 枚を取る（復号のスレッドは 1 本）
+    # short clips: decode from the start and take n_frames evenly spaced frames (one decoding thread)
     cap = cv2.VideoCapture(it["path"], cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS, 1])
     n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     want = sorted({int(n * (k + 1) / (it["n_frames"] + 1)) for k in range(it["n_frames"])}) if n > 0 else []
     want_set, last = set(want), (want[-1] if want else -1)
     i = 0
     while i <= last:
-        if not cap.grab():                # grab は復号だけ（色の変換をしない）
+        if not cap.grab():                # grab only decodes (no color conversion)
             break
         if i in want_set:
             ok, im = cap.retrieve()
@@ -119,19 +120,20 @@ def worker(rank: int, nworkers: int, gpu: str, out: Path, items: list[dict], min
 
     cv2.setNumThreads(1)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-    import torch  # noqa: F401  （onnxruntime より先に torch の CUDA のライブラリを読む）
+    import torch  # noqa: F401  (load torch's CUDA libraries before onnxruntime)
 
     from fujielab_fer.crop import crop_chip
     from fujielab_fer.detector import SCRFD
 
-    # 同じ番号の worker が 2 つ動くと、同じファイルに追記して索引の offset が壊れる。排他のロックで防ぐ
+    # two workers with the same rank would append to the same file and corrupt the index offsets; prevent with an
+    # exclusive lock
     import fcntl
 
     lock = open(out / f".lock_w{rank}", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        raise RuntimeError(f"worker {rank} は別のプロセスが動かしている（{out}）") from None
+        raise RuntimeError(f"worker {rank} is already run by another process ({out})") from None
     det = SCRFD(device="cuda", det_size=640, thresh=min_score, backend="cuda")
     mine = [it for it in items if int(hashlib.md5(item_key(it).encode()).hexdigest(), 16) % nworkers == rank]
     files = {}
@@ -152,7 +154,7 @@ def worker(rank: int, nworkers: int, gpu: str, out: Path, items: list[dict], min
         for fno, img in frames_of(it):
             h, w = img.shape[:2]
             if it["kind"] == "image" and max(h, w) < 1000:
-                # 切り出し済みの小さい画像は周りを灰色で埋めてから検出（fujielab-db のベンチマークと同じ）
+                # small pre-cropped images are padded with gray before detection (same as the fujielab-db benchmark)
                 pad = int(0.5 * max(h, w))
                 big = np.full((h + 2 * pad, w + 2 * pad, 3), 127, np.uint8)
                 big[pad:pad + h, pad:pad + w] = img
@@ -181,12 +183,12 @@ def worker(rank: int, nworkers: int, gpu: str, out: Path, items: list[dict], min
         nf += len(recs)
         if n_done % 200 == 0:
             el = time.time() - t0
-            print(f"[w{rank}] {n_done}/{len(mine)} 項目、顔 {nf}、{el / 60:.1f} 分", flush=True)
+            print(f"[w{rank}] {n_done}/{len(mine)} items, faces {nf}, {el / 60:.1f} min", flush=True)
     for binf, idxf, donef, _ in files.values():
         binf.close()
         idxf.close()
         donef.close()
-    print(f"[w{rank}] 完了: 顔 {nf}、{(time.time() - t0) / 60:.1f} 分", flush=True)
+    print(f"[w{rank}] done: faces {nf}, {(time.time() - t0) / 60:.1f} min", flush=True)
 
 
 def main():
@@ -194,11 +196,11 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--gpus", default="0,1")
-    ap.add_argument("--sources", default=None, help="カンマ区切り（省略時は全部）")
-    ap.add_argument("--min-side", type=int, default=40, help="枠の短辺の最小（画素）")
+    ap.add_argument("--sources", default=None, help="comma-separated (default: all)")
+    ap.add_argument("--min-side", type=int, default=40, help="minimum short side of the box (pixels)")
     ap.add_argument("--min-score", type=float, default=0.6)
-    ap.add_argument("--list", action="store_true", help="項目の数を出すだけ")
-    ap.add_argument("--pidfile", default=None, help="自分の pid を書く（setsid で起動すれば kill -- -<pid> で全部止まる）")
+    ap.add_argument("--list", action="store_true", help="only print the number of items")
+    ap.add_argument("--pidfile", default=None, help="write own pid (if launched with setsid, kill -- -<pid> stops everything)")
     a = ap.parse_args()
 
     if a.pidfile:
@@ -208,7 +210,7 @@ def main():
         items = [it for it in items if it["source"] in a.sources.split(",")]
     from collections import Counter
 
-    print("項目の数:", dict(Counter(it["source"] for it in items)), flush=True)
+    print("number of items:", dict(Counter(it["source"] for it in items)), flush=True)
     if a.list:
         return
     out = Path(a.out)

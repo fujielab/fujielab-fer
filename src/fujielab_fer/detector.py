@@ -1,12 +1,13 @@
-"""顔の検出: InsightFace の SCRFD（buffalo_l の det_10g）を onnxruntime で。
+"""Face detection: InsightFace SCRFD (det_10g from buffalo_l) on onnxruntime.
 
-fujielab-db のベンチマーク（benchmark/facial_expression）が全モデルに渡した「共通の枠」と同じ検出器・同じ前処理
-（長辺を det_size に合わせて縮小し右下を 0 で埋める、(x-127.5)/128、RGB）で、insightface の ``SCRFD.detect`` と
-同じ枠を返す（insightface のパッケージには依存しない）。
+Uses the same detector and preprocessing as the "common boxes" that the fujielab-db benchmark
+(benchmark/facial_expression) fed to all models (resize so the long side fits det_size and zero-pad the bottom right,
+(x-127.5)/128, RGB), and returns the same boxes as insightface's ``SCRFD.detect`` (without depending on the insightface
+package).
 
-重み: ``~/.insightface/models/buffalo_l/det_10g.onnx``（insightface が使う場所）→ 無ければ insightface の GitHub の
-リリースから buffalo_l.zip を取得して det_10g.onnx だけを取り出す（md5 を確認）。ライセンスは insightface の
-学習済みモデルの条件（非商用の研究用）。
+Weights: ``~/.insightface/models/buffalo_l/det_10g.onnx`` (where insightface keeps them) -> if missing, download
+buffalo_l.zip from the insightface GitHub release and extract only det_10g.onnx (md5 checked). Licensed under the
+terms of insightface's pretrained models (non-commercial research use only).
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ def resolve_det_weights(path: str | None = None) -> str:
 
     root.mkdir(parents=True, exist_ok=True)
     z = root.parent / "buffalo_l.zip"
-    print(f"[fujielab_fer] SCRFD の重みを取得: {BUFFALO_L_URL}")
+    print(f"[fujielab_fer] downloading SCRFD weights: {BUFFALO_L_URL}")
     urllib.request.urlretrieve(BUFFALO_L_URL, z)
     with zipfile.ZipFile(z) as zf:
         name = next(n for n in zf.namelist() if n.endswith("det_10g.onnx"))
@@ -51,12 +52,12 @@ def resolve_det_weights(path: str | None = None) -> str:
             dst.write(src.read())
     if _md5(p) != DET10G_MD5:
         p.unlink()
-        raise RuntimeError("det_10g.onnx の md5 が一致しません")
+        raise RuntimeError("md5 mismatch for det_10g.onnx")
     return str(p)
 
 
 def _preload_tensorrt() -> bool:
-    """pip の tensorrt（``tensorrt-cu13`` など）の libnvinfer を読み込む（onnxruntime の TensorRT EP が探せるように）。"""
+    """Load libnvinfer from pip tensorrt (``tensorrt-cu13`` etc.) so that onnxruntime's TensorRT EP can find it."""
     try:
         import ctypes
         import glob
@@ -75,15 +76,15 @@ def _preload_tensorrt() -> bool:
 
 
 def trt_cache_dir(det_size: int) -> str:
-    """TensorRT のエンジンの置き場所。onnxruntime のエンジンのファイル名は入力の大きさを含まず、別の大きさで作ると
-    上書きされる（毎回数分〜十数分かけて作り直しになる）ので、det_size ごとにディレクトリを分ける。"""
+    """Where TensorRT engines are cached. onnxruntime's engine file name does not include the input size, so building
+    with another size overwrites it (a rebuild of several to ~15 minutes every time); use one directory per det_size."""
     d = Path(os.environ.get("FUJIELAB_FER_CACHE", Path.home() / ".cache" / "fujielab_fer")) / "trt" / f"det{det_size}"
     d.mkdir(parents=True, exist_ok=True)
     return str(d)
 
 
 def _providers(device: str, backend: str, det_size: int, input_name: str = "input.1"):
-    """backend: "tensorrt"（fp16、初回はエンジンの構築に数分）・"cuda"・"cpu"・"auto"（tensorrt が入っていれば tensorrt）。"""
+    """backend: "tensorrt" (fp16, engine build takes minutes on first run), "cuda", "cpu", "auto" (tensorrt if installed)."""
     import onnxruntime as ort
 
     if backend == "cpu" or not device.startswith("cuda"):
@@ -100,7 +101,8 @@ def _providers(device: str, backend: str, det_size: int, input_name: str = "inpu
             "trt_profile_min_shapes": shp, "trt_profile_opt_shapes": shp, "trt_profile_max_shapes": shp})
         return [trt, cuda, "CPUExecutionProvider"], "tensorrt"
     if backend == "tensorrt":
-        raise RuntimeError("TensorRT が使えません（pip install 'tensorrt-cu13<11' など、onnxruntime の EP に合う版を）")
+        raise RuntimeError("TensorRT is not available (install a version matching the onnxruntime EP, "
+                           "e.g. pip install 'tensorrt-cu13<11')")
     if "CUDAExecutionProvider" in ort.get_available_providers():
         return [cuda, "CPUExecutionProvider"], "cuda"
     return ["CPUExecutionProvider"], "cpu"
@@ -122,16 +124,17 @@ def nms(dets: np.ndarray, thresh: float) -> list[int]:
 
 
 class SCRFD:
-    """``detect(frame_bgr) -> (boxes [M,4] xyxy, scores [M], kps [M,5,2])``（スコアの降順）。
+    """``detect(frame_bgr) -> (boxes [M,4] xyxy, scores [M], kps [M,5,2])`` (in descending order of score).
 
     Args:
-        det_size: 検出器の入力の大きさ（正方形の一辺）。640 がベンチマークと同じ。カメラの前の人のように顔が大きい
-            ときは 320〜480 にすると速い（小さい顔を見落としやすくなる）
-        thresh: スコアの閾値（insightface の既定 0.5）
-        threads: onnxruntime のスレッドの数（省略時: GPU では 1、CPU では最大 8）
-        backend: "auto"（TensorRT があれば TensorRT の fp16、無ければ CUDA）・"tensorrt"・"cuda"・"cpu"。
-            TensorRT は初回にエンジンを作るのに数分〜十数分かかる（``~/.cache/fujielab_fer/trt/det<size>`` に保存して
-            次からは数秒）。TensorRT は optional の依存（``uv sync --extra tensorrt``）
+        det_size: detector input size (side of the square). 640 matches the benchmark. When faces are large, as with a
+            person in front of a camera, 320-480 is faster (small faces are more likely to be missed)
+        thresh: score threshold (insightface default 0.5)
+        threads: number of onnxruntime threads (default: 1 on GPU, up to 8 on CPU)
+        backend: "auto" (TensorRT fp16 if TensorRT is available, otherwise CUDA), "tensorrt", "cuda", "cpu".
+            TensorRT takes several to ~15 minutes to build the engine on first run (cached in
+            ``~/.cache/fujielab_fer/trt/det<size>``, a few seconds after that). TensorRT is an optional dependency
+            (``uv sync --extra tensorrt``)
     """
 
     STRIDES = (8, 16, 32)
@@ -141,13 +144,13 @@ class SCRFD:
                  nms_thresh: float = 0.4, threads: int | None = None, backend: str = "auto"):
         import onnxruntime as ort
 
-        ort.set_default_logger_severity(3)   # 形の検査などの無害な警告を出さない
+        ort.set_default_logger_severity(3)   # suppress harmless warnings such as shape checks
         so = ort.SessionOptions()
         providers, self.backend = _providers(device, backend, int(det_size))
-        if threads is None:   # GPU では 1（CPU の手間は小さい）、CPU では最大 8（1 本だと 640 で 180 ms、8 本で 31 ms）
+        if threads is None:   # 1 on GPU (little CPU work), up to 8 on CPU (at 640: 180 ms with 1 thread, 31 ms with 8)
             threads = 1 if self.backend in ("cuda", "tensorrt") else min(8, os.cpu_count() or 1)
         so.intra_op_num_threads = threads
-        # 検出が終わった後もスレッドが空回りして CPU を占め、表情のモデル（torch）が遅くなるのを防ぐ
+        # keep threads from spinning on the CPU after detection, which slows down the expression model (torch)
         so.add_session_config_entry("session.intra_op.allow_spinning", "0")
         so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         self.sess = ort.InferenceSession(resolve_det_weights(weights), so, providers=providers)
@@ -174,13 +177,13 @@ class SCRFD:
     def detect(self, img: np.ndarray, max_num: int = 0):
         S = self.det_size
         h, w = img.shape[:2]
-        # insightface の SCRFD.detect と同じ丸め（int で切り捨て、倍率は縦で決める）
+        # same rounding as insightface SCRFD.detect (truncate with int, scale determined by height)
         if h > w:
             nh, nw = S, int(S * w / h)
         else:
             nw, nh = S, int(S * h / w)
         scale = nh / h
-        # insightface と同じ: 縦横比を保って縮小し、右下を 0 で埋める → (x - 127.5) / 128、BGR → RGB
+        # same as insightface: resize keeping aspect ratio, zero-pad bottom right -> (x - 127.5) / 128, BGR -> RGB
         resized = cv2.resize(img, (nw, nh))
         blob = self._blob
         blob.fill(-127.5 / 128.0)

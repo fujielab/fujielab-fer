@@ -51,7 +51,7 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-/* 字・図の大きさは画面の大きさに比例させる（スクリーンに映しても同じ割合で見える）。--fs は「字 −＋」の倍率 */
+/* Text and figure sizes scale with the window (same proportions when projected). --fs is the "Size −/+" factor */
 html { font-size: calc(var(--fs, 1) * clamp(12px, 0.5vw + 0.5vh + 3px, 32px)); }
 html, body { margin: 0; }
 body {
@@ -81,8 +81,13 @@ code { font-size: .85em; background: var(--track); padding: .05em .35em; border-
 .pill.on { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
 .pill.off { background: var(--track); color: var(--muted); }
 .pill.bad { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }
+.lang { display: inline-flex; }
+.lang button { font-weight: 500; color: var(--muted); }
+.lang button:first-child { border-radius: 8px 0 0 8px; }
+.lang button + button { border-radius: 0 8px 8px 0; border-left: 0; }
+.lang button.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 
-/* 横長の画面: 左 = 映像・推移・操作、右 = 結果。1 画面に収まるように映像の高さを抑える */
+/* Landscape: left = video, timeline, controls; right = results. The video height is capped to fit on one screen */
 .layout {
   display: grid; grid-template-columns: minmax(0, 46fr) minmax(0, 54fr); gap: 1rem; padding: .9rem 1.2rem;
   align-items: start;
@@ -156,6 +161,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .bars { display: grid; gap: .35rem; }
 .bar { display: grid; grid-template-columns: 4.4rem 1fr 3.3rem; align-items: center; gap: .6rem; font-size: 1.15rem;
   font-weight: 600; }
+html[lang="en"] .bar { grid-template-columns: 5.8rem 1fr 3.3rem; }   /* longer English emotion names */
 .bar .track { height: 1rem; background: var(--track); border-radius: .5rem; overflow: hidden; }
 .bar .fill { height: 100%; width: 0; border-radius: .5rem; transition: width .12s linear; }
 .bar .val { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 1.05rem; }

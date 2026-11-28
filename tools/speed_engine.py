@@ -1,4 +1,4 @@
-"""推論器の速さを、py-feat 本体（ベンチマークと同じ呼び方）と比べる。
+"""Compare the engine's speed with py-feat itself (called the same way as in the benchmark).
 
     uv run python tools/speed_engine.py
 """
@@ -50,11 +50,11 @@ def main():
         return ref(c)
 
     m, p90 = bench(pyfeat_1face)
-    print(f"{'py-feat（ベンチと同じ: 720p を GPU へ＋切り出し＋推論）':52s} B=1: {m:6.2f} ms（p90 {p90:6.2f}）")
+    print(f"{'py-feat (as in bench: 720p to GPU + crop + infer)':52s} B=1: {m:6.2f} ms (p90 {p90:6.2f})")
 
     rows = [("engine eager", dict(cuda_graph=False)),
             ("engine CUDA Graph", dict()),
-            ("engine CUDA Graph, 視線・ブレンドシェイプ無し", dict(with_gaze=False, with_blendshapes=False)),
+            ("engine CUDA Graph, no gaze/blendshapes", dict(with_gaze=False, with_blendshapes=False)),
             ("engine CUDA Graph, channels_last", dict(channels_last=True))]
     for name, kw in rows:
         eng = MultitaskEngine(w, device=dev, max_batch=16, **kw)
@@ -66,12 +66,12 @@ def main():
                 return eng.run_packed(chips)
 
             m, p90 = bench(f, n=60 if B > 1 else 100)
-            print(f"{name:52s} B={B:2d}: {m:6.2f} ms（p90 {p90:6.2f}）= {m / B:5.2f} ms/顔")
+            print(f"{name:52s} B={B:2d}: {m:6.2f} ms (p90 {p90:6.2f}) = {m / B:5.2f} ms/face")
         del eng
         torch.cuda.empty_cache()
 
     t = bench(lambda: crop_chips(frame, box), n=200)[0]
-    print(f"cv2 の切り出し 1 顔: {t:.3f} ms")
+    print(f"cv2 crop, 1 face: {t:.3f} ms")
 
 
 if __name__ == "__main__":

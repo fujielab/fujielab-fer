@@ -1,13 +1,14 @@
-"""個人性の漏れ: 特徴から話者を当てられるか（別のセッションで）を測る。
+"""Identity leakage: measure whether the speaker can be identified from a feature (in a different session).
 
     python facefeat/probe_identity.py --feats paraling_t,paraling_n,c5_t,gx_t,eye_t,c5_n
 
-MHHS（41 人。人同士・人とシステムの複数のセッションに出る）で、話者ごとにセッションを 1 つ評価に取っておき、
-残りのセッションで話者の識別器（ロジスティック回帰、標準化＋PCA 128 次元）を学習する。単位は 2 秒の窓の平均（1 秒ずつずらす）。
-正解率が高いほど個人性が漏れている（偶然の正解率 = 1 / 話者の数）。
+On MHHS (41 people, appearing in several human-human and human-system sessions), hold out one session per speaker
+for evaluation and train a speaker classifier (logistic regression, standardization + PCA to 128 dims) on the rest.
+The unit is the mean over a 2 s window (1 s hop). Higher accuracy means more identity leakage (chance = 1 / number
+of speakers).
 
-特徴の名前: ``paraling_{t,n}``（(1)、正規化済み）・``{c5,gx,eye}_{t,n}``（(2)、頭への入力）・
-``enc:<名前>``（(3)(4) の符号化器。encoders.py に登録したもの）。
+Feature names: ``paraling_{t,n}`` ((1), normalized), ``{c5,gx,eye}_{t,n}`` ((2), head inputs),
+``enc:<name>`` ((3)(4) encoders registered in encoders.py).
 """
 
 from __future__ import annotations
@@ -28,11 +29,11 @@ WIN, HOP = 50, 25
 
 
 def frame_feats(f, name: str):
-    """npz → (x [T, D], valid [T])。"""
+    """npz -> (x [T, D], valid [T])."""
     if name.startswith("paraling_"):
         from fujielab_fer.features import Normalizer, RunningBaseline
 
-        parts = name.split("_")                  # paraling_t または paraling_t_rb60
+        parts = name.split("_")                  # paraling_t or paraling_t_rb60
         m = parts[1]
         x, v = data.load_paraling(f, m)
         z = Normalizer.default(m)(x)
@@ -59,7 +60,8 @@ def windows(x, v):
 
 
 def session_of(meta) -> str:
-    """同じ人の別の収録を見分ける単位: MHHS はセッション、Seamless は会話（ファイル名の I########）。"""
+    """Unit distinguishing separate recordings of the same person: session for MHHS, conversation for Seamless
+    (I######## in the file name)."""
     import re
 
     if meta["corpus"] == "seamless":
@@ -102,7 +104,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--feats", default="paraling_t,paraling_n,c5_t,gx_t,eye_t,c5_n,gx_n,eye_n")
     ap.add_argument("--corpus", default="mhhs", choices=["mhhs", "seamless"])
-    ap.add_argument("--splits", default="train,dev,test", help="seamless では評価の話者だけ（test）にするなど")
+    ap.add_argument("--splits", default="train,dev,test", help="e.g. only the test speakers (test) for seamless")
     ap.add_argument("--max-speakers", type=int, default=0)
     a = ap.parse_args()
     files = data.list_files(splits=tuple(a.splits.split(",")), corpora=(a.corpus,))
@@ -114,7 +116,7 @@ def main():
             sess[m["speaker"]].add(session_of(m))
         keep = sorted(s for s, ss in sess.items() if len(ss) >= 2)[: a.max_speakers]
         files = [(f, m) for f, m in files if m["speaker"] in keep]
-    print(f"{a.corpus}: {len(files)} 本", flush=True)
+    print(f"{a.corpus}: {len(files)} files", flush=True)
     for name in a.feats.split(","):
         r = probe(name, files)
         print(r, flush=True)

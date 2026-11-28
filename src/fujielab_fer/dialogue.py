@@ -1,22 +1,24 @@
-"""対話（マルチモーダルの VAP など）向けの顔の特徴: 動画 → 25 Hz の (1) → 12.5 Hz のトークン（と、その復号）。
+"""Face features for dialogue (multimodal VAP etc.): video -> (1) at 25 Hz -> tokens at 12.5 Hz (and their decoding).
 
     from fujielab_fer import FaceExpressionRecognizer
     from fujielab_fer.dialogue import FaceTokenizer, extract_video
 
     fer = FaceExpressionRecognizer(weights="fujielab/fujielab-fer-nano")
-    tr = extract_video("talk.mp4", fer, model="n")       # 25 Hz: tr.z [T,86]（正規化した値）・tr.valid [T]・tr.t [T]
-    tok = FaceTokenizer.load("<run の dir> または <owner>/<name>")
-    enc = tok.encode(tr.z, tr.valid)                     # enc.codes [T/2, n_q]（12.5 Hz）・enc.latent [T/2, 128]・enc.z
-    rec = tok.decode(enc.codes)                          # [T, 86]（tok の入力と同じ空間: 基準を引いた正規化した値）
+    tr = extract_video("talk.mp4", fer, model="n")       # 25 Hz: tr.z [T,86] (normalized values), tr.valid [T], tr.t [T]
+    tok = FaceTokenizer.load("<run dir> or <owner>/<name>")
+    enc = tok.encode(tr.z, tr.valid)                     # enc.codes [T/2, n_q] (12.5 Hz), enc.latent [T/2, 128], enc.z
+    rec = tok.decode(enc.codes)                          # [T, 86] (same space as tok's input: baseline-subtracted normalized values)
 
-- (1) の特徴（``tr.z``）は、表情・VA・AU・ブレンドシェイプ・頭の向き・視線の 86 次元を、大量の対話の動画の平均・標準偏差で
-  正規化したもの（``features.py``）。個人性（その人の普段の顔）を多く含むので、そのまま使うなら注意する。
-- トークナイザ（``FaceTokenizer``、(4b) の codec）は、因果的な基準の引き算（``RunningBaseline``、学習と同じ時定数）を
-  掛けてから符号化する。学習に使っていない話者で、話者を当てる正解率が偶然に近くなるように学習してある。
-- 実時間（カメラ）では ``stream.FaceFeatureStream`` と ``tok.stream()``（``stream.CodecStream``）を使う。結果は同じ。
+- The (1) features (``tr.z``) are 86 dims of expression, VA, AUs, blendshapes, head orientation and gaze, normalized
+  with the mean and std over a large set of dialogue videos (``features.py``). They contain a lot of identity
+  information (the person's usual face), so take care when using them as is.
+- The tokenizer (``FaceTokenizer``, the (4b) codec) applies causal baseline subtraction (``RunningBaseline``, same
+  time constant as in training) before encoding. It is trained so that speaker-identification accuracy on speakers
+  not seen in training is close to chance.
+- In real time (camera), use ``stream.FaceFeatureStream`` and ``tok.stream()`` (``stream.CodecStream``). Same results.
 
-``FaceTokenizer.load`` に渡せるもの: facefeat/train_seq.py の run の dir か ``last.pt``、``export`` が書いた dir
-（``model.safetensors``）、Hugging Face のリポジトリ ``<owner>/<name>[@<revision>]``（``model.safetensors`` を取得）。
+``FaceTokenizer.load`` accepts: a facefeat/train_seq.py run dir or ``last.pt``, a dir written by ``export``
+(``model.safetensors``), or a Hugging Face repository ``<owner>/<name>[@<revision>]`` (downloads ``model.safetensors``).
 """
 
 from __future__ import annotations
@@ -37,23 +39,23 @@ from .stream import FaceFeatureStream
 MODEL_FILE = "model.safetensors"
 
 
-# ============================================================ 動画 → 25 Hz の (1)
+# ============================================================ video -> (1) at 25 Hz
 @dataclass
 class FaceTrack:
-    """1 人の顔の 25 Hz の系列。``z`` は正規化した (1)（基準は引いていない）、顔が無いフレームは 0。"""
+    """25 Hz sequence of one person's face. ``z`` is the normalized (1) (no baseline subtraction); 0 for frames without a face."""
 
-    t: np.ndarray          # [T] 秒（動画の先頭から）
+    t: np.ndarray          # [T] seconds (from the start of the video)
     z: np.ndarray          # [T, D]
     valid: np.ndarray      # [T] bool
     names: list[str]
-    model: str             # 正規化の係数の土台のモデル（t / n）
+    model: str             # base model of the normalization coefficients (t / n)
 
     def save(self, path):
         np.savez_compressed(path, t=self.t, z=self.z, valid=self.valid, names=np.array(self.names), model=self.model)
 
 
 def video_sar(path) -> float:
-    """画素の縦横比（ffprobe が無い・読めないときは 1）。Seamless の一部のように、画素が正方形でない動画がある。"""
+    """Pixel aspect ratio (1 if ffprobe is missing or fails). Some videos, such as part of Seamless, have non-square pixels."""
     if not shutil.which("ffprobe"):
         return 1.0
     try:
@@ -67,24 +69,24 @@ def video_sar(path) -> float:
 
 
 def largest_face(faces):
-    """既定の顔の選び方: 一番大きい顔。"""
+    """Default face selection: the largest face."""
     return max(faces, key=lambda f: (f.box[2] - f.box[0]) * (f.box[3] - f.box[1])) if faces else None
 
 
 def extract_video(path, fer, model: str = "t", select=largest_face, start: float = 0.0, duration: float | None = None,
                   crop=None, rate: float = 25.0, progress: bool = False) -> FaceTrack:
-    """動画 → 1 人の顔の 25 Hz の (1)。
+    """Video -> (1) at 25 Hz for one person's face.
 
-    fer: ``FaceExpressionRecognizer``（``model`` と同じ土台の重み: t = py-feat v28、n = ``fujielab/fujielab-fer-nano``）。
-    select: 顔のリスト → 使う顔（None なら顔なし）。既定は一番大きい顔。2 人が並ぶ動画では ``crop`` で片側を切り出す。
-    crop: (x0, y0, x1, y1)（0〜1 の割合）。画素の縦横比を直した後のフレームから切り出す。
-    フレームの時刻は動画の時刻（``CAP_PROP_POS_MSEC``）。25 Hz への合わせ方は ``FaceFeatureStream`` と同じ。
+    fer: ``FaceExpressionRecognizer`` (with the same base weights as ``model``: t = py-feat v28, n = ``fujielab/fujielab-fer-nano``).
+    select: list of faces -> the face to use (None = no face). Default: the largest face. For side-by-side videos of two people, crop one side with ``crop``.
+    crop: (x0, y0, x1, y1) (fractions 0-1). Cropped from the frame after pixel aspect ratio correction.
+    Frame times are the video timestamps (``CAP_PROP_POS_MSEC``). Alignment to 25 Hz is the same as ``FaceFeatureStream``.
     """
     import cv2
 
     cap = cv2.VideoCapture(str(path))
     if not cap.isOpened():
-        raise OSError(f"開けない: {path}")
+        raise OSError(f"cannot open: {path}")
     sar = video_sar(path)
     if start > 0:
         cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000)
@@ -113,7 +115,7 @@ def extract_video(path, fer, model: str = "t", select=largest_face, start: float
                 vs.append(fr.valid)
             i += 1
             if progress and i % 500 == 0:
-                print(f"\r{i}/{n_total} フレーム", end="", flush=True)
+                print(f"\r{i}/{n_total} frames", end="", flush=True)
     finally:
         cap.release()
     if progress:
@@ -123,17 +125,17 @@ def extract_video(path, fer, model: str = "t", select=largest_face, start: float
                      list(fs.names), model)
 
 
-# ============================================================ (4b) トークナイザ
+# ============================================================ (4b) tokenizer
 @dataclass
 class Encoded:
-    codes: np.ndarray      # [T/2, n_q] int（12.5 Hz、トークン k はフレーム 2k・2k+1 に当たり、2k+1 までを見て決まる）
-    latent: np.ndarray     # [T/2, latent] 量子化した潜在（使ったコードブックの和）
-    z: np.ndarray          # [T, D] モデルの入力（基準を引いた値、顔なしは 0）
+    codes: np.ndarray      # [T/2, n_q] int (12.5 Hz; token k covers frames 2k and 2k+1 and is determined from frames up to 2k+1)
+    latent: np.ndarray     # [T/2, latent] quantized latent (sum over the codebooks used)
+    z: np.ndarray          # [T, D] model input (baseline-subtracted values, 0 when no face)
     valid: np.ndarray      # [T]
 
 
 class FaceTokenizer:
-    """(4b) Mimi 型の顔のトークナイザ（``seqmodels.FaceCodec``）。25 Hz の (1) → 12.5 Hz の RVQ のトークン → 復号。"""
+    """(4b) Mimi-style face tokenizer (``seqmodels.FaceCodec``). (1) at 25 Hz -> RVQ tokens at 12.5 Hz -> decoding."""
 
     def __init__(self, net, config: dict, device: str = "cpu"):
         import torch
@@ -146,7 +148,7 @@ class FaceTokenizer:
         self.n_q, self.K = config["n_q"], config["K"]
         self.names = list(config["names"])
 
-    # ---------------------------------------------------------------- 読み込み・書き出し
+    # ---------------------------------------------------------------- loading / exporting
     @classmethod
     def load(cls, path: str | os.PathLike, device: str | None = None) -> FaceTokenizer:
         import torch
@@ -160,19 +162,20 @@ class FaceTokenizer:
         if "norm_mean" in config:
             nz = Normalizer.default(config["model"])
             if not (np.allclose(nz.mean, config["norm_mean"], atol=1e-4) and np.allclose(nz.std, config["norm_std"], atol=1e-4)):
-                warnings.warn(f"{path}: 学習に使った正規化の係数（{config.get('norm_created')}）と、同梱の係数"
-                              f"（{nz.stats.get('created')}）が違う。fujielab-fer の版を合わせること", stacklevel=2)
+                warnings.warn(f"{path}: the normalization coefficients used in training ({config.get('norm_created')}) differ "
+                              f"from the bundled ones ({nz.stats.get('created')}). Use a matching fujielab-fer version",
+                              stacklevel=2)
         device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         return cls(net, config, device)
 
     def export(self, out_dir: str | os.PathLike, **extra):
-        """``model.safetensors``（config は metadata にも）と ``config.json`` を書く（HF に置く形）。"""
+        """Write ``model.safetensors`` (config also in its metadata) and ``config.json`` (layout for HF)."""
         from safetensors.torch import save_file
 
         out = Path(out_dir)
         out.mkdir(parents=True, exist_ok=True)
-        cfg = {k: v for k, v in {**self.config, **extra}.items() if k != "path"}     # path は読むときに付ける
-        if "norm_mean" not in cfg:                     # 学習に使った正規化の係数（同梱のものと違えば読むときに警告）
+        cfg = {k: v for k, v in {**self.config, **extra}.items() if k != "path"}     # path is added when loading
+        if "norm_mean" not in cfg:                     # normalization coefficients used in training (warns on load if they differ from the bundled ones)
             nz = Normalizer.default(self.model)
             cfg.update(norm_mean=nz.mean.tolist(), norm_std=nz.std.tolist(), norm_created=nz.stats.get("created"))
         sd = {k: v.detach().cpu().contiguous() for k, v in self.net.state_dict().items()}
@@ -180,9 +183,9 @@ class FaceTokenizer:
         (out / "config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1))
         return out
 
-    # ---------------------------------------------------------------- 系列をまとめて
+    # ---------------------------------------------------------------- whole sequences
     def prepare(self, z: np.ndarray, valid: np.ndarray) -> np.ndarray:
-        """正規化した (1) [T, D] → モデルの入力（学習と同じ基準の引き算、顔なしは 0）。"""
+        """Normalized (1) [T, D] -> model input (same baseline subtraction as training, 0 when no face)."""
         z = np.asarray(z, np.float32).copy()
         v = np.asarray(valid, bool)
         z[~v] = 0.0
@@ -192,7 +195,7 @@ class FaceTokenizer:
         return z
 
     def encode(self, z: np.ndarray, valid: np.ndarray, n_q: int | None = None) -> Encoded:
-        """正規化した (1) [T, D]（25 Hz、基準は引かない）→ トークン。T が奇数なら最後のフレームは捨てる。"""
+        """Normalized (1) [T, D] (25 Hz, no baseline subtraction) -> tokens. If T is odd, the last frame is dropped."""
         torch = self.torch
         v = np.asarray(valid, bool)
         x = self.prepare(z, v)
@@ -211,7 +214,7 @@ class FaceTokenizer:
         return Encoded(y[:, -n_q:].round().astype(np.int64), lat, x, v)
 
     def decode(self, codes: np.ndarray) -> np.ndarray:
-        """トークン [T/2, n_q]（n_q は少なくてもよい）→ 復元 [T, D]（モデルの入力と同じ空間）。"""
+        """Tokens [T/2, n_q] (n_q may be smaller) -> reconstruction [T, D] (same space as the model input)."""
         torch = self.torch
         c = torch.as_tensor(np.asarray(codes), dtype=torch.long, device=self.device)[None]
         with torch.no_grad(), torch.backends.cudnn.flags(enabled=True, allow_tf32=False):
@@ -220,8 +223,8 @@ class FaceTokenizer:
         return rec.float().cpu().numpy()
 
     def stream(self, context: int = 512):
-        """実時間用（``stream.CodecStream``）。``FaceFeatureStream(model=tok.model, baseline_tau=tok.baseline_tau)``
-        の ``z``（基準を引いた値）を 1 フレームずつ渡す。"""
+        """For real time (``stream.CodecStream``). Feed the ``z`` (baseline-subtracted values) of
+        ``FaceFeatureStream(model=tok.model, baseline_tau=tok.baseline_tau)`` one frame at a time."""
         from .stream import CodecStream
 
         info = {"model": self.model, "baseline_tau": self.baseline_tau, "n_q": self.n_q, "K": self.K,
@@ -230,8 +233,9 @@ class FaceTokenizer:
 
 
 def chunked(fn, inp, chunk: int = 4000, ctx: int = 1500, ratio: float = 0.5):
-    """長い入力 [1,T,D] を、前に ``ctx`` の文脈を付けた区切りで因果的なモデルに通す（注意の窓 × 層の数 < 文脈なので、
-    全体を一度に通したのと同じ）。``ratio``: 入力の 1 つあたりの出力の数（符号化 0.5、復号 2）。"""
+    """Run a long input [1,T,D] through the causal model in chunks, each prefixed with ``ctx`` frames of context
+    (attention window x number of layers < context, so this equals running it all at once). ``ratio``: outputs per
+    input step (0.5 for encoding, 2 for decoding)."""
     import torch
 
     T = inp.shape[1]
@@ -247,7 +251,7 @@ def chunked(fn, inp, chunk: int = 4000, ctx: int = 1500, ratio: float = 0.5):
 
 
 def _load_codec(path) -> tuple[dict, dict]:
-    """→ (state_dict, config)。"""
+    """-> (state_dict, config)."""
     import torch
 
     p = Path(path)
@@ -267,10 +271,10 @@ def _load_codec(path) -> tuple[dict, dict]:
         with safe_open(str(p), "pt") as f:
             config = json.loads(f.metadata()["config"])
         return load_file(str(p)), {**config, "path": str(p)}
-    c = torch.load(p, map_location="cpu", weights_only=False)        # train_seq.py の last.pt
+    c = torch.load(p, map_location="cpu", weights_only=False)        # last.pt from train_seq.py
     a = c["args"]
     if a.get("arch") != "codec":
-        raise ValueError(f"{p}: codec ではない（{a.get('arch')}）")
+        raise ValueError(f"{p}: not a codec ({a.get('arch')})")
     tag = a.get("data") or f"paraling_{a['model']}"
     config = {"arch": "codec", "model": a["model"], "baseline_tau": float(tag.split("_rb")[1]) if "_rb" in tag else None,
               "n_q": a["n_q"], "K": a["K"], "names": [str(n) for n in c["names"]], "rate": 25.0, "token_rate": 12.5,
@@ -279,21 +283,21 @@ def _load_codec(path) -> tuple[dict, dict]:
 
 
 def main(argv=None):
-    """動画 → npz（25 Hz の (1)、任意でトークン）。
+    """Video -> npz ((1) at 25 Hz, optionally tokens).
 
-        fujielab-fer-dialogue talk.mp4 -o talk.npz --model n --codec <run の dir または HF のリポジトリ>
-        fujielab-fer-dialogue side_by_side.mp4 -o right.npz --crop 0.5,0,1,1      # 右半分の人
+        fujielab-fer-dialogue talk.mp4 -o talk.npz --model n --codec <run dir or HF repository>
+        fujielab-fer-dialogue side_by_side.mp4 -o right.npz --crop 0.5,0,1,1      # person on the right half
     """
     import argparse
 
-    ap = argparse.ArgumentParser(description="動画 → 対話向けの顔の特徴（25 Hz の (1)・12.5 Hz のトークン）")
+    ap = argparse.ArgumentParser(description="video -> face features for dialogue ((1) at 25 Hz, tokens at 12.5 Hz)")
     ap.add_argument("video")
-    ap.add_argument("-o", "--out", required=True, help="出力の npz")
-    ap.add_argument("--model", default="n", choices=["t", "n"], help="土台のモデル（t = py-feat v28、n = nano）")
-    ap.add_argument("--weights", default=None, help="表情のモデルの重み（省略時は --model に合わせる）")
-    ap.add_argument("--codec", default=None, help="トークナイザ（run の dir・model.safetensors の dir・HF のリポジトリ）")
-    ap.add_argument("--n-q", type=int, default=None, help="使うコードブックの数（省略時はすべて）")
-    ap.add_argument("--crop", default=None, help="x0,y0,x1,y1（0〜1）。2 人が並ぶ動画で片側を使うときなど")
+    ap.add_argument("-o", "--out", required=True, help="output npz")
+    ap.add_argument("--model", default="n", choices=["t", "n"], help="base model (t = py-feat v28, n = nano)")
+    ap.add_argument("--weights", default=None, help="expression model weights (default: according to --model)")
+    ap.add_argument("--codec", default=None, help="tokenizer (run dir, dir with model.safetensors, or HF repository)")
+    ap.add_argument("--n-q", type=int, default=None, help="number of codebooks to use (default: all)")
+    ap.add_argument("--crop", default=None, help="x0,y0,x1,y1 (0-1), e.g. to use one side of a side-by-side video of two people")
     ap.add_argument("--start", type=float, default=0.0)
     ap.add_argument("--duration", type=float, default=None)
     ap.add_argument("--device", default="cuda")
@@ -309,11 +313,11 @@ def main(argv=None):
     if a.codec:
         tok = FaceTokenizer.load(a.codec, a.device)
         if tok.model != a.model:
-            raise SystemExit(f"トークナイザの土台（{tok.model}）と --model（{a.model}）が違う")
+            raise SystemExit(f"tokenizer base model ({tok.model}) differs from --model ({a.model})")
         enc = tok.encode(tr.z, tr.valid, a.n_q)
         out.update(codes=enc.codes, latent=enc.latent, z_in=enc.z, codec=str(a.codec))
     np.savez_compressed(a.out, **out)
-    print(f"{a.out}: {len(tr.z)} フレーム（顔あり {tr.valid.mean():.0%}）" + (f"、トークン {out['codes'].shape}" if a.codec else ""))
+    print(f"{a.out}: {len(tr.z)} frames (face present {tr.valid.mean():.0%})" + (f", tokens {out['codes'].shape}" if a.codec else ""))
 
 
 if __name__ == "__main__":

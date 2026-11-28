@@ -1,9 +1,10 @@
-"""py-feat 本体（MultitaskModel ＋ extract_face_square_pad_torch）と fujielab_fer の出力を、実画像で比べる。
+"""Compare the outputs of py-feat itself (MultitaskModel + extract_face_square_pad_torch) and fujielab_fer on real
+images.
 
     uv run python tools/compare_pyfeat.py --n 64
 
-fujielab-db のベンチマーク（benchmark/facial_expression）の顔の枠のキャッシュ（SCRFD）と RAF-DB の画像を使う。
-(a) 同じチップ（py-feat の切り出し）でのモデルの差、(b) 切り出し（cv2）まで含めた差、を出す。
+Uses the face-box cache (SCRFD) of the fujielab-db benchmark (benchmark/facial_expression) and RAF-DB images.
+Reports (a) the model difference on the same chips (py-feat crop) and (b) the difference including cropping (cv2).
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ def main():
     eng = MultitaskEngine(w, device=a.device)
     eng_eager = MultitaskEngine(w, device=a.device, cuda_graph=False)
 
-    # py-feat の切り出し（float の 0〜1 の RGB）
+    # py-feat crop (float RGB 0-1)
     pf_chips = []
     for fr, b in zip(frames, boxes):
         t = torch.from_numpy(np.ascontiguousarray(fr[:, :, ::-1])).permute(2, 0, 1)[None].to(a.device).float() / 255
@@ -53,10 +54,10 @@ def main():
                                                                                     device=a.device))
         pf_chips.append(c)
     pf_chips = torch.cat(pf_chips)
-    # 同じチップを uint8 の BGR に（py-feat のチップを丸めたもの）
+    # the same chips as uint8 BGR (rounded py-feat chips)
     same_u8 = (pf_chips * 255).round().clamp(0, 255).byte().permute(0, 2, 3, 1).flip(-1).cpu().numpy()
     my_chips = np.concatenate([crop_chips(fr, [b])[0] for fr, b in zip(frames, boxes)])
-    print(f"chip の差（cv2 vs py-feat、0〜255）: mean {np.abs(my_chips.astype(float) - same_u8).mean():.3f}, "
+    print(f"chip diff (cv2 vs py-feat, 0-255): mean {np.abs(my_chips.astype(float) - same_u8).mean():.3f}, "
           f"max {np.abs(my_chips.astype(float) - same_u8).max():.0f}")
 
     def pf(model, chips):
@@ -68,14 +69,14 @@ def main():
     R = pf(ref, pf_chips)
     R32 = pf(ref32, pf_chips)
     variants = {
-        "py-feat fp32（参考: bf16 の揺れの大きさ）": R32,
+        "py-feat fp32 (ref: size of bf16 jitter)": R32,
         "engine graph, same chip": vars(eng.run(same_u8)),
         "engine eager, same chip": vars(eng_eager.run(same_u8)),
         "engine graph, cv2 chip": vars(eng.run(my_chips)),
     }
-    print(f"\n基準: py-feat MultitaskModel（bf16）, {a.n} 顔。値は |差| の平均 / 最大")
+    print(f"\nreference: py-feat MultitaskModel (bf16), {a.n} faces. Values are mean / max |diff|")
     keys = ["au", "emotion", "va", "pose", "gaze", "blendshapes", "mesh"]
-    print(f"{'':42s}" + "".join(f"{k:>18s}" for k in keys) + f"{'argmax一致':>12s}")
+    print(f"{'':42s}" + "".join(f"{k:>18s}" for k in keys) + f"{'argmax agree':>14s}")
     for name, V in variants.items():
         row = ""
         for k in keys:

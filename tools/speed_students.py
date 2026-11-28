@@ -1,6 +1,7 @@
-"""蒸留の生徒の候補（backbone 違い）の推論の速さを、重みを学習する前に測る（速さは重みによらない）。
+"""Measure the inference speed of candidate distillation students (different backbones) before training their weights
+(speed does not depend on the weights).
 
-    uv run python tools/speed_students.py --device cuda          # GPU（CUDA Graph、compile あり・なし）
+    uv run python tools/speed_students.py --device cuda          # GPU (CUDA Graph, with and without compile)
     uv run python tools/speed_students.py --device cpu --threads 4
 """
 
@@ -18,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from fujielab_fer._pyfeat_v2 import MultitaskV28
 from fujielab_fer.engine import MultitaskEngine
 
-BACKBONES = {"tiny（教師）": "convnextv2_tiny.fcmae_ft_in22k_in1k", "nano": "convnextv2_nano.fcmae_ft_in22k_in1k",
+BACKBONES = {"tiny (teacher)": "convnextv2_tiny.fcmae_ft_in22k_in1k", "nano": "convnextv2_nano.fcmae_ft_in22k_in1k",
              "pico": "convnextv2_pico.fcmae_ft_in1k", "femto": "convnextv2_femto.fcmae_ft_in1k",
              "atto": "convnextv2_atto.fcmae_ft_in1k"}
 
@@ -59,7 +60,7 @@ def main():
     chips1 = np.random.randint(0, 255, (1, 256, 256, 3), np.uint8)
     chips8 = np.random.randint(0, 255, (8, 256, 256, 3), np.uint8)
     for name, bb in BACKBONES.items():
-        if a.only and name.split("（")[0] not in a.only.split(","):
+        if a.only and name.split(" (")[0] not in a.only.split(","):
             continue
         m = MultitaskV28({"backbone": bb})
         m.afg.fuse()
@@ -74,7 +75,7 @@ def main():
             eng.warmup([1, 8])
             w1, k1 = wall(lambda: eng.run_packed(chips1), 200), kernel_ms(lambda: eng.run_packed(chips1))
             w8 = wall(lambda: eng.run_packed(chips8), 100)
-            row += f" | {'compile' if comp else 'graph  '} B=1 {w1:5.2f} ms（GPU {k1:4.2f}）B=8 {w8 / 8:5.2f} ms/顔"
+            row += f" | {'compile' if comp else 'graph  '} B=1 {w1:5.2f} ms (GPU {k1:4.2f}) B=8 {w8 / 8:5.2f} ms/face"
             del eng
             torch.cuda.empty_cache()
         print(row, flush=True)

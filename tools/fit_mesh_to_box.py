@@ -1,10 +1,12 @@
-"""予測したメッシュの外接矩形 → SCRFD の枠、の変換の係数を推定する（recognizer.MESH_TO_BOX）。
+"""Estimate the coefficients of the transform from the predicted mesh's bounding rectangle to the SCRFD box
+(recognizer.MESH_TO_BOX).
 
     uv run python tools/fit_mesh_to_box.py
 
-fujielab-db のベンチマークの RAF-DB の SCRFD の枠で切り出して推論し、メッシュ（フレームの座標）の外接矩形と
-SCRFD の枠の関係（中心のずれ ÷ 一辺・幅と高さの比）の中央値をとる。追跡では、この変換で作った枠で次のフレームを
-切り出すので、変換した枠で推論し直した出力と、元の SCRFD の枠での出力の差も出す。
+Crop with the SCRFD boxes of RAF-DB from the fujielab-db benchmark, run inference, and take the median of the
+relation between the mesh's bounding rectangle (frame coordinates) and the SCRFD box (center offset / side, width
+and height ratios). Tracking crops the next frame with a box built by this transform, so the difference between
+the outputs re-inferred with the transformed box and with the original SCRFD box is also reported.
 """
 
 from __future__ import annotations
@@ -44,7 +46,7 @@ def main(n=400):
                    (b[2] - b[0]) / w, (b[3] - b[1]) / h])
     st = np.array(st)
     med = np.median(st, 0)
-    print("dcx, dcy, sw, sh の中央値:", np.round(med, 4), " IQR:", np.round(np.percentile(st, 75, 0)
+    print("median of dcx, dcy, sw, sh:", np.round(med, 4), " IQR:", np.round(np.percentile(st, 75, 0)
                                                                       - np.percentile(st, 25, 0), 4))
     R.MESH_TO_BOX.update(dcx=float(med[0]), dcy=float(med[1]), sw=float(med[2]), sh=float(med[3]))
     ious, demo, dau = [], [], []
@@ -55,9 +57,11 @@ def main(n=400):
         g = R.decode(eng.run(chips), [nb], None, reg)[0]
         demo.append(np.abs(g.emotion_probs - f.emotion_probs).max())
         dau.append(np.abs(g.au_probs - f.au_probs).mean())
-    print(f"変換した枠と SCRFD の枠の IoU: median {np.median(ious):.3f}, 5%点 {np.percentile(ious, 5):.3f}")
-    print(f"変換した枠で推論し直したときの差: 表情の確率の最大差 median {np.median(demo):.4f}、"
-          f"AU の平均差 median {np.median(dau):.4f}")
+    print(f"IoU between transformed and SCRFD boxes: median {np.median(ious):.3f}, 5th pct "
+          f"{np.percentile(ious, 5):.3f}")
+    print(f"difference when re-inferring with the transformed box: max expression-prob diff median "
+          f"{np.median(demo):.4f}, "
+          f"mean AU diff median {np.median(dau):.4f}")
 
 
 if __name__ == "__main__":
