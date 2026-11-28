@@ -61,7 +61,8 @@ fujielab-fer-dialogue = "fujielab_fer.dialogue:main"
 Homepage = "https://github.com/fujielab/fujielab-fer"
 Repository = "https://github.com/fujielab/fujielab-fer"
 Issues = "https://github.com/fujielab/fujielab-fer/issues"
-Models = "https://huggingface.co/collections/fujielab/fujielab-fer-6ad832f4c51632df10cc6be3"
+Demo = "https://huggingface.co/spaces/fujie/fujielab-fer-demo"
+Models = "https://huggingface.co/collections/fujielab/facial-expression-recognition-fujielab-fer-6ad832f4c51632df10cc6be3"
 
 [dependency-groups]
 dev = [

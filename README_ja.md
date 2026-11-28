@@ -2,6 +2,9 @@
 
 [English](README.md) | 日本語
 
+**ブラウザで試せます:** [Hugging Face Spaces のデモ](https://huggingface.co/spaces/fujie/fujielab-fer-demo) で、カメラを許可すると、自分の顔の表情・valence / arousal・
+AU・視線・頭部姿勢を見られます（CPU で動かしているので、結果の更新は毎秒数回です）。
+
 千葉工業大学 藤江研究室の顔表情認識のモジュール（総合システムに組み込むライブラリ）とライブデモです。
 研究室の（非公開の）顔表情・AU のベンチマークで表情・AU とも上位だった **py-feat Detectorv2（multitask v28）** を軸に、1 回の推論で
 
@@ -24,7 +27,7 @@
 |---|---|---|
 | [`py-feat/face_multitask_v2`](https://huggingface.co/py-feat/face_multitask_v2)（`face_multitask_v28.safetensors`） | 既定の表情のモデル | 作者が非商用の研究用と定めている。[LICENSE](https://huggingface.co/py-feat/face_multitask_v2/blob/main/LICENSE)・[py-feat のライセンスの文書](https://github.com/cosanlab/py-feat/tree/main/LICENSES) を参照 |
 | InsightFace の SCRFD（`buffalo_l/det_10g.onnx`） | 顔の検出 | InsightFace の学習済みモデルは非商用の研究用 |
-| [`fujielab/fujielab-fer-*`](https://huggingface.co/collections/fujielab/fujielab-fer-6ad832f4c51632df10cc6be3) | 蒸留した生徒・対話向けのトークナイザ | 研究目的のみ（非商用）。教師（py-feat）・ConvNeXt-V2 の ImageNet の重み（CC BY-NC 4.0）・学習に使ったコーパスの条件を引き継ぐ（各モデルカードを参照） |
+| [`fujielab/fujielab-fer-*`](https://huggingface.co/collections/fujielab/facial-expression-recognition-fujielab-fer-6ad832f4c51632df10cc6be3) | 蒸留した生徒・対話向けのトークナイザ | 研究目的のみ（非商用）。教師（py-feat）・ConvNeXt-V2 の ImageNet の重み（CC BY-NC 4.0）・学習に使ったコーパスの条件を引き継ぐ（各モデルカードを参照） |
 
 py-feat のモデルは HF のリビジョン `66c65f28` に固定している（`FUJIELAB_FER_WEIGHTS` や `weights=` でローカルのファイルも指定できる）。
 SCRFD は `~/.insightface/models/buffalo_l/` に無ければ InsightFace の GitHub のリリースから取得する（md5 を確認）。

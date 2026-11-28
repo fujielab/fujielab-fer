@@ -2,6 +2,10 @@
 
 English | [日本語](https://github.com/fujielab/fujielab-fer/blob/main/README_ja.md)
 
+**Try it in your browser:** [online demo on Hugging Face Spaces](https://huggingface.co/spaces/fujie/fujielab-fer-demo) — allow camera access and see
+emotion, valence / arousal, action units, gaze and head pose for your face (runs on a CPU, so results update a few
+times per second).
+
 Fast facial expression recognition from Fujie Laboratory (Chiba Institute of Technology), as a library to embed in
 larger systems and as live demos. It is built around **py-feat Detectorv2 (multitask v28)**, which ranked at the top
 for both emotion and action units in our (internal) facial-expression / AU benchmark.
@@ -29,7 +33,7 @@ spoken dialogue** (multimodal VAP etc.; see [Face features for spoken dialogue](
 |---|---|---|
 | [`py-feat/face_multitask_v2`](https://huggingface.co/py-feat/face_multitask_v2) (`face_multitask_v28.safetensors`) | default expression model | designated by its authors for noncommercial research; see its [LICENSE](https://huggingface.co/py-feat/face_multitask_v2/blob/main/LICENSE) and [py-feat's licensing notes](https://github.com/cosanlab/py-feat/tree/main/LICENSES) |
 | InsightFace SCRFD (`buffalo_l/det_10g.onnx`) | face detection | InsightFace pretrained models are for noncommercial research only |
-| [`fujielab/fujielab-fer-*`](https://huggingface.co/collections/fujielab/fujielab-fer-6ad832f4c51632df10cc6be3) | distilled students, dialogue tokenizer | non-commercial research only; they inherit the terms of the py-feat teacher, the ConvNeXt-V2 ImageNet weights (CC BY-NC 4.0) and the training corpora (see each model card) |
+| [`fujielab/fujielab-fer-*`](https://huggingface.co/collections/fujielab/facial-expression-recognition-fujielab-fer-6ad832f4c51632df10cc6be3) | distilled students, dialogue tokenizer | non-commercial research only; they inherit the terms of the py-feat teacher, the ConvNeXt-V2 ImageNet weights (CC BY-NC 4.0) and the training corpora (see each model card) |
 
 The py-feat model is pinned to revision `66c65f28` of the HF repo (`FUJIELAB_FER_WEIGHTS` or `weights=` can point to a
 local file instead). SCRFD is taken from `~/.insightface/models/buffalo_l/` or, if missing, downloaded from the
