@@ -106,6 +106,8 @@ fujielab-fer-web                               # http://localhost:8000
   video stays smooth at the camera frame rate while the results update at the inference rate. The next frame is not
   sent until the result arrives, so latency does not build up. (Gradio or FastRTC send rendered images back, which costs
   latency and drawing flexibility.)
+- Other programs can use the server too: `GET /health` returns the service, version and protocol version, and the
+  WebSocket messages are described in [docs/ws_protocol.md](https://github.com/fujielab/fujielab-fer/blob/main/docs/ws_protocol.md).
 - Screen: box, mesh and gaze overlays (click a face to select it), emotion probabilities, a valence-arousal circumplex
   (trajectory of the last 3 s), the emotion history (last 20 s), AUs (parts of a face line drawing move with the
   probabilities; movements at 0.5 or above get an arrow and a name; numbers and probabilities are in a collapsible

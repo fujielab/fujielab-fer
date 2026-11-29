@@ -10,11 +10,13 @@ back (one frame in flight; ``--inflight 2`` for a remote server), so latency doe
     # from a browser on another PC: ssh -L 8000:localhost:8000 <server>, then open http://localhost:8000
     uv run fujielab-fer-web --host 0.0.0.0 --ssl   # directly from the LAN (the camera needs HTTPS: self-signed cert)
 
-Protocol:
+Protocol (version ``PROTOCOL``; full description in docs/ws_protocol.md):
 - browser -> server (binary): frame number (uint32, little endian) + JPEG
 - browser -> server (text): ``{"type": "config", "detect_interval": 1, "smoothing": 0.5, "mesh": true}``
-- server -> browser (text): ``{"type": "hello", ...}`` (on connect), ``{"type": "result", "id", "w", "h", "faces",
-  "timings", "codec"}``
+- server -> browser (text): ``{"type": "hello", "service", "version", "protocol", ...}`` (on connect),
+  ``{"type": "result", "id", "w", "h", "faces", "timings", "codec"}``
+- ``GET /health``: ``{"ok": true, "service": "fujielab-fer", "version", "protocol", ...}`` for clients that check the
+  server before connecting
 
 Video input: instead of the camera, the browser can play dialogue videos from the lab's corpora (MHHS, Tabidachi,
 Seamless) and send them the same way (``samples.py``; the server converts them for the browser in the background;
@@ -47,6 +49,27 @@ import numpy as np
 from ..engine import AU_NAMES, EMOTION_NAMES
 
 STATIC = Path(__file__).parent / "static"
+SERVICE = "fujielab-fer"
+# Version of the /ws protocol (docs/ws_protocol.md). Bump it on any change that clients must follow (message shape,
+# keys or their meaning); adding new keys that clients may ignore does not need a bump.
+PROTOCOL = "1"
+
+
+def server_version() -> dict:
+    """Package version, plus ``git describe --always --dirty`` when running from a git checkout."""
+    from .. import __version__
+
+    git = None
+    repo = Path(__file__).resolve().parents[3]       # src layout: <repo>/src/fujielab_fer/web/server.py
+    pyproject = repo / "pyproject.toml"
+    # only for our own checkout (an installed copy may sit inside some other git repository, e.g. a venv)
+    if pyproject.exists() and 'name = "fujielab-fer"' in pyproject.read_text() and (repo / ".git").exists():
+        try:
+            git = subprocess.run(["git", "-C", str(repo), "describe", "--always", "--dirty"], check=False,
+                                 capture_output=True, text=True, timeout=5).stdout.strip() or None
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return {"version": f"{__version__}+{git}" if git else __version__, "package_version": __version__, "git": git}
 
 
 def _face_payload(f, mesh: bool) -> dict:
@@ -87,7 +110,8 @@ def create_app(fer, workers: int = 2, codec=None, samples=None, notice: bool = F
 
     app = FastAPI(title="fujielab-fer web demo")
     pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="fer")
-    info = {"device": fer.device, "det_backend": fer.detector.backend, "det_size": fer.detector.det_size,
+    ident = {"service": SERVICE, **server_version(), "protocol": PROTOCOL}
+    info = {**ident, "device": fer.device, "det_backend": fer.detector.backend, "det_size": fer.detector.det_size,
             "emotions": EMOTION_NAMES, "aus": AU_NAMES, "compile": bool(fer.engine._net is not fer.engine.model),
             "notice": notice, "inflight": inflight, "view": view}
     if fer.device.startswith("cuda"):
@@ -107,6 +131,12 @@ def create_app(fer, workers: int = 2, codec=None, samples=None, notice: bool = F
         return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    # liveness and versions, for clients that check the server before connecting (no model call)
+    @app.get("/health")
+    async def health():
+        return {"ok": True, **ident, "device": fer.device, "det_backend": fer.detector.backend,
+                "det_size": fer.detector.det_size, "codec": codec is not None}
 
     # page settings that are needed before connecting (the notice is shown as soon as the page opens)
     @app.get("/api/info")
